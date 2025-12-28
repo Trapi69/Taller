@@ -1,0 +1,2623 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistema de Gestión de Fabricación - ESINSA</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM (UMD) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Prop-Types -->
+    <script src="https://unpkg.com/prop-types/prop-types.min.js"></script>
+    
+    <!-- Recharts -->
+    <script src="https://unpkg.com/recharts@2.10.3/umd/Recharts.js"></script>
+    
+    <!-- SheetJS -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
+    
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-database-compat.js"></script>
+    
+    <!-- Babel -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700;900&display=swap');
+      body {
+        font-family: 'Roboto', sans-serif;
+        background-color: #111827;
+        color: #f3f4f6;
+      }
+      ::-webkit-scrollbar { width: 8px; height: 8px; }
+      ::-webkit-scrollbar-track { background: #1f2937; }
+      ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+      ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+      
+      @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+      .animate-fade-in { animation: fadeIn 0.5s ease-out; }
+      
+      @keyframes bounceIn {
+        0% { transform: scale(0.1); opacity: 0; }
+        60% { transform: scale(1.2); opacity: 1; }
+        100% { transform: scale(1); }
+      }
+      .animate-bounce-in { animation: bounceIn 0.5s cubic-bezier(0.68, -0.55, 0.27, 1.55); }
+
+      /* Estilos para Gantt Scroll */
+      .gantt-container {
+        overflow-x: auto;
+        overflow-y: hidden;
+        position: relative;
+        cursor: grab;
+      }
+      .gantt-container:active {
+        cursor: grabbing;
+      }
+      .gantt-header-sticky {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background-color: #1f2937;
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+      }
+      .gantt-col-sticky {
+        position: sticky;
+        left: 0;
+        z-index: 30;
+        background-color: #1f2937;
+        border-right: 1px solid #374151;
+        box-shadow: 4px 0 6px -1px rgba(0, 0, 0, 0.3);
+      }
+      
+      .gantt-task-bar {
+        transition: all 0.2s ease;
+      }
+      .gantt-task-bar:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
+        z-index: 50;
+      }
+      .pattern-diagonal-lines {
+          background-image: repeating-linear-gradient(45deg, transparent, transparent 10px, rgba(0,0,0,0.1) 10px, rgba(0,0,0,0.1) 20px);
+      }
+      .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+      .custom-scrollbar::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 3px; }
+
+      @media print {
+        .no-print { display: none !important; }
+        body { background-color: white; color: black; }
+        .card { border: 1px solid #ddd; break-inside: avoid; box-shadow: none; background-color: white !important; color: black !important; }
+        .text-white { color: black !important; }
+        .text-gray-400 { color: #666 !important; }
+        .bg-gray-800, .bg-gray-900 { background-color: white !important; }
+        ::-webkit-scrollbar { display: none; }
+      }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+      // --- 1. CONSTANTES Y CONFIGURACIÓN ---
+      const MACHINE_NAMES = {
+        laser: 'CORTE LÁSER',
+        water: 'CORTE AGUA',
+        bender: 'PLEGADORA',
+        mecanizado: 'MECANIZADO',
+        cleaning: 'LIMPIEZA / TALLER'
+      };
+      
+      const MACHINE_COLORS = {
+        laser: '#ef4444', water: '#3b82f6', bender: '#eab308', mecanizado: '#a855f7', cleaning: '#06b6d4'
+      };
+
+      const MACHINE_COSTS = {
+        laser: 80,
+        water: 120,
+        bender: 50,
+        mecanizado: 30,
+        cleaning: 30
+      };
+
+      const OPERATOR_COLORS = ['#10b981', '#f59e0b', '#6366f1', '#ec4899', '#8b5cf6', '#14b8a6'];
+      const NESTING_MACHINES = ['laser', 'water'];
+      const JORNADA_LABORAL_SEGUNDOS = 8 * 60 * 60;
+      const MAX_DAILY_WORK_HOURS = 7.5; // 7h 30m
+      const TABS = ['Dashboard', 'Planning', 'Daily Plan', 'Gantt', 'KPIs', 'History', 'Operators', 'Reports'];
+
+      const INITIAL_USERS_DB = [
+        { username: 'admin', password: 'Delarua', role: 'admin', name: 'Admin (Sistema)' }
+      ];
+
+      const INITIAL_STATE = {
+        users: ['Adrian', 'Ciri', 'Carlos', 'Xavier'],
+        authUsers: [],
+        masterOrders: {},
+        tasks: [],
+        queues: { laser: [], water: [], bender: [], mecanizado: [], cleaning: [] },
+        nestings: {}, 
+        completedTasksLog: [],
+        machines: {
+          laser: { status: 'operativa', currentTaskId: null, timerSeconds: 0, operator: null, maintenanceReason: '' },
+          water: { status: 'operativa', currentTaskId: null, timerSeconds: 0, operator: null, maintenanceReason: '' },
+          bender: { status: 'operativa', currentTaskId: null, timerSeconds: 0, operator: null, maintenanceReason: '' },
+          mecanizado: { status: 'operativa', currentTaskId: null, timerSeconds: 0, operator: null, maintenanceReason: '' },
+          cleaning: { status: 'operativa', currentTaskId: null, timerSeconds: 0, operator: null, maintenanceReason: '' }
+        },
+        incidences: [],
+        manualSchedule: {} 
+      };
+
+      const FIREBASE_CONFIG = {
+        apiKey: "AIzaSyAowkb7iW8K3bkgzfnVXzhn7En7DUiyhks",
+        authDomain: "sistemafabricacion.firebaseapp.com",
+        databaseURL: "https://sistemafabricacion-default-rtdb.firebaseio.com",
+        projectId: "sistemafabricacion",
+        storageBucket: "sistemafabricacion.firebasestorage.app",
+        messagingSenderId: "936238495458",
+        appId: "1:936238495458:web:ce177888df8b39838f10bb",
+        measurementId: "G-GQ0MB1VX5W"
+      };
+
+      let db = null;
+      let isFirebaseConfigured = false;
+      
+      try {
+        if (FIREBASE_CONFIG.apiKey && window.firebase) {
+            if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+            db = firebase.database();
+            isFirebaseConfigured = true;
+            console.log("Firebase conectado correctamente");
+        }
+      } catch (e) { console.error("Error inicializando Firebase:", e); }
+
+      // --- 2. LIBRERÍAS Y UTILS ---
+      const { useState, useEffect, useMemo, useRef } = React;
+      const { createRoot } = ReactDOM;
+      const { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ComposedChart, Line, PieChart, Pie, Cell, AreaChart, Area, Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, ScatterChart, Scatter, ZAxis } = window.Recharts || {};
+
+      const formatTime = (s) => {
+        const h = Math.floor(s / 3600).toString().padStart(2, '0');
+        const m = Math.floor((s % 3600) / 60).toString().padStart(2, '0');
+        const s2 = Math.floor(s % 60).toString().padStart(2, '0');
+        return `${h}:${m}:${s2}`;
+      };
+
+      const formatDuration = (s) => {
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const s2 = Math.floor(s % 60);
+        let p = [];
+        if (h > 0) p.push(`${h}h`);
+        if (m > 0) p.push(`${m}m`);
+        if (s2 > 0 || p.length === 0) p.push(`${s2}s`);
+        return p.join(' ');
+      };
+
+      // --- 3. ICONOS ---
+      const Activity = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>;
+      const Play = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>;
+      const StopCircle = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6"/></svg>;
+      const X = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
+      const Calendar = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>;
+      const CheckCircle = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>;
+      const PauseCircle = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="10" y1="15" x2="10" y2="9"/><line x1="14" y1="15" x2="14" y2="9"/></svg>;
+      const XCircle = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>;
+      const AlertTriangle = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>;
+      const Clock = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>;
+      const PlayCircle = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>;
+      const Plus = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>;
+      const FileSpreadsheet = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h2"/><path d="M8 17h2"/><path d="M14 13h2"/><path d="M14 17h2"/></svg>;
+      const Upload = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>;
+      const Zap = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>;
+      const Trash2 = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>;
+      const Printer = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>;
+      const ChevronDown = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>;
+      const ChevronUp = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="18 15 12 9 6 15"/></svg>;
+      const UserPlus = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>;
+      const Trash = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>;
+      const User = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>;
+      const Users = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>;
+      const BarChart2 = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>;
+      const CheckSquare = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>;
+      const CalendarDays = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/></svg>;
+      const Trophy = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 21h8"/><path d="M12 17v4"/><path d="M7 4h10"/><path d="M17 4v6a5 5 0 1 1-10 0V4"/><line x1="6" y1="4" x2="4" y2="4"/><line x1="20" y1="4" x2="18" y2="4"/><path d="M4 4v5a6 6 0 0 0 2.29 4.6"/><path d="M20 4v5a6 6 0 0 1-2.29 4.6"/></svg>;
+      const Target = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>;
+      const Gauge = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>;
+      const PieChartIcon = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>;
+      const LayoutGrid = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>;
+      const Cloud = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>;
+      const CloudOff = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3"/><line x1="1" y1="1" x2="23" y2="23"/></svg>;
+      const Download = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="15" x2="12" y2="3"/></svg>;
+      const LogOut = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>;
+      const Lock = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>;
+      const AlertCircle = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>;
+      const Layers = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>;
+      const Unlink = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0 .12-7.07 5.006 5.006 0 0 0-6.95 0l-1.62 1.63"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.62-1.63"/><line x1="8" y1="2" x2="8" y2="5"/><line x1="2" y1="8" x2="5" y2="8"/><line x1="16" y1="19" x2="16" y2="22"/><line x1="19" y1="16" x2="22" y2="16"/></svg>;
+      const GanttChart = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><path d="M8 7h5v4H8z"/><path d="M12 14h7v4h-7z"/><path d="M16 5h3v4h-3z"/></svg>;
+      const ZoomIn = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>;
+      const ZoomOut = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>;
+      const TrendingUp = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>;
+      const Wrench = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>;
+      const FileText = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>;
+      const Brush = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2.5 2.24 0 .46.62.8.62.81 2.43.27 4.77-1.8 6-2.8"/><path d="M14 16.51c0 1.7-1.35 3.02-3.01 3.02-1.33 0-1.52 2.5-2.24 2.5-.46 0-.8-.62-.81-.62-.27-2.43 1.8-4.77 2.8-6"/></svg>;
+      const CalendarRange = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M17 14h-6"/><path d="M13 18H7"/><path d="M7 14h.01"/><path d="M17 18h.01"/></svg>;
+      const Pin = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>;
+      const RotateCcw = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>;
+      const ToggleLeft = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="20" height="12" x="2" y="6" rx="6" ry="6"/><circle cx="8" cy="12" r="2"/></svg>;
+      const ToggleRight = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="20" height="12" x="2" y="6" rx="6" ry="6"/><circle cx="16" cy="12" r="2"/></svg>;
+      const TrendingDown = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>;
+      const DollarSign = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>;
+      const Edit2 = (p) => <svg {...p} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>;
+
+      const getTabIcon = (tab) => {
+        switch(tab) {
+            case 'Dashboard': return <LayoutGrid className="w-4 h-4" />;
+            case 'Planning': return <Calendar className="w-4 h-4" />;
+            case 'Daily Plan': return <CalendarRange className="w-4 h-4" />;
+            case 'Gantt': return <GanttChart className="w-4 h-4" />;
+            case 'KPIs': return <TrendingUp className="w-4 h-4" />;
+            case 'History': return <Clock className="w-4 h-4" />;
+            case 'Operators': return <Users className="w-4 h-4" />;
+            case 'Reports': return <BarChart2 className="w-4 h-4" />;
+            default: return null;
+        }
+      };
+
+      // --- 4. COMPONENTES ---
+
+      const Login = ({ onLogin, authUsers }) => {
+        const [username, setUsername] = useState('');
+        const [password, setPassword] = useState('');
+        const [error, setError] = useState('');
+
+        const handleSubmit = (e) => {
+          e.preventDefault();
+          let user = INITIAL_USERS_DB.find(u => u.username === username && u.password === password);
+          if (!user && authUsers) user = authUsers.find(u => u.username === username && u.password === password);
+          if (user) onLogin(user);
+          else setError('Credenciales incorrectas');
+        };
+
+        return (
+          <div className="min-h-screen bg-gray-900 flex items-center justify-center p-4">
+            <div className="bg-gray-800 p-8 rounded-xl shadow-2xl w-full max-w-md border border-gray-700 animate-bounce-in">
+              <div className="text-center mb-8">
+                <div className="flex justify-center mb-6">
+                    <div className="bg-white rounded-lg px-6 py-2 shadow-md">
+                        <svg width="180" height="50" viewBox="0 0 180 50" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <text x="50%" y="50%" dominantBaseline="central" textAnchor="middle" fill="#003087" style={{fontFamily: 'Arial, sans-serif', fontWeight: '900', fontSize: '36px', letterSpacing: '2px'}}>ESINSA</text>
+                            <text x="165" y="20" fill="#003087" style={{fontFamily: 'Arial, sans-serif', fontWeight: 'bold', fontSize: '10px'}}>®</text>
+                        </svg>
+                    </div>
+                </div>
+                <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500 mb-2">SISTEMA GESTIÓN</h1>
+                <p className="text-gray-400">Inicia sesión para continuar</p>
+                {!isFirebaseConfigured && <div className="mt-4 bg-red-900/50 text-red-200 text-xs p-3 rounded border border-red-500/50 flex items-start gap-2 text-left"><AlertCircle className="w-5 h-5 flex-shrink-0" /><div><strong>Modo Offline:</strong> Firebase no está conectado.</div></div>}
+              </div>
+              <form onSubmit={handleSubmit} className="space-y-6">
+                <div>
+                  <label className="block text-gray-400 text-sm font-bold mb-2">Usuario</label>
+                  <div className="relative"><User className="absolute left-3 top-3 w-5 h-5 text-gray-500" /><input type="text" value={username} onChange={e => setUsername(e.target.value)} className="w-full bg-gray-900 border border-gray-700 rounded-lg py-3 pl-10 pr-4 text-white focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Usuario" /></div>
+                </div>
+                <div>
+                  <label className="block text-gray-400 text-sm font-bold mb-2">Contraseña</label>
+                  <div className="relative"><Lock className="absolute left-3 top-3 w-5 h-5 text-gray-500" /><input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-gray-900 border border-gray-700 rounded-lg py-3 pl-10 pr-4 text-white focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Contraseña" /></div>
+                </div>
+                {error && <div className="text-red-500 text-sm text-center font-bold bg-red-900/20 p-2 rounded">{error}</div>}
+                <button type="submit" className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded-lg transition-colors shadow-lg">ENTRAR</button>
+              </form>
+            </div>
+          </div>
+        );
+      };
+
+      const MachineCard = ({ machineId, machine, currentTask, nestingTasks, nextTask, nextOrder, nextNesting, currentOrder, onAction, actionLabel, actionDisabled, actionType, readOnly, onToggleMaintenance }) => {
+        const isOccupied = machine.status === 'ocupada';
+        const isMaintenance = machine.status === 'mantenimiento';
+        const isCleaning = machineId === 'cleaning';
+        const isNesting = !!nestingTasks && nestingTasks.length > 0;
+        const [localTimer, setLocalTimer] = useState(0);
+
+        useEffect(() => {
+            let interval;
+            if (isOccupied || isMaintenance) {
+                const startTimeStr = isNesting ? nestingTasks[0]?.startTime : isMaintenance ? machine.lastMaintenanceStart : currentTask?.startTime || machine.lastMaintenanceStart;
+                if (startTimeStr) {
+                    const start = new Date(startTimeStr).getTime();
+                    interval = setInterval(() => { setLocalTimer(Math.floor((Date.now() - start) / 1000)); }, 1000);
+                }
+            } else { setLocalTimer(0); }
+            return () => clearInterval(interval);
+        }, [isOccupied, isMaintenance, currentTask, nestingTasks, isNesting, machine.lastMaintenanceStart]);
+
+        let buttonClass = "w-full py-3 px-5 rounded-lg font-bold text-sm uppercase transition-all transform active:scale-95 shadow-md flex items-center justify-center gap-2 ";
+        if (actionType === 'start') buttonClass += "bg-green-600 hover:bg-green-500 text-white";
+        else if (actionType === 'finish') buttonClass += "bg-red-600 hover:bg-red-500 text-white";
+        else buttonClass += "bg-gray-600 text-gray-400 cursor-not-allowed";
+
+        const cardBgClass = isCleaning ? 'bg-cyan-900/20 border-cyan-600' : isMaintenance ? 'bg-orange-900/30 border-orange-500 pattern-diagonal-lines' : 'bg-gray-800 border-gray-700';
+
+        return (
+          <div className={`rounded-xl p-5 border flex flex-col shadow-lg hover:-translate-y-1 hover:shadow-2xl transition-all duration-300 card ${cardBgClass}`}>
+            <div className="flex justify-between items-center mb-4 border-b border-gray-700 pb-3">
+              <span className={`text-xl font-bold tracking-wide flex items-center gap-2 ${isCleaning ? 'text-cyan-400' : 'text-gray-100'}`}>
+                  {isCleaning ? <Brush className="w-5 h-5 text-cyan-400"/> : <Activity className={`w-5 h-5 ${isMaintenance ? 'text-orange-500' : 'text-blue-400'}`} />}
+                  {MACHINE_NAMES[machineId]}
+              </span>
+              <div className={`w-5 h-5 rounded-full ${isMaintenance ? 'bg-orange-500 animate-pulse' : isOccupied ? 'bg-red-500 animate-pulse' : 'bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.6)]'}`}></div>
+            </div>
+            
+            <p className={`font-bold text-lg mb-4 flex justify-between items-center ${isMaintenance ? 'text-orange-400' : isOccupied ? 'text-red-400' : 'text-green-400'}`}>
+                {isMaintenance ? 'MANTENIMIENTO' : isOccupied ? (isCleaning ? 'EN CURSO' : 'OCUPADA') : 'OPERATIVA'}
+                {!readOnly && !isOccupied && !isCleaning && (
+                    <button onClick={onToggleMaintenance} className={`p-1 rounded hover:bg-gray-700 ${isMaintenance ? 'text-orange-400' : 'text-gray-500'}`} title="Modo Mantenimiento">
+                        <Wrench className="w-5 h-5"/>
+                    </button>
+                )}
+            </p>
+
+            <div className="bg-gray-900 p-4 rounded-lg mb-4 flex-grow border border-gray-700 relative overflow-hidden">
+              <p className="text-gray-400 text-xs uppercase mb-1">Estado Actual:</p>
+              {isMaintenance ? (
+                  <div className="flex flex-col items-center justify-center h-full text-orange-400">
+                      <Wrench className="w-8 h-8 mb-2 animate-bounce"/>
+                      <span className="font-bold text-center">En Reparación</span>
+                      <span className="text-xs text-orange-300 mb-2">{machine.operator || 'Sin asignar'}</span>
+                      <span className="font-mono text-xl mt-2">{formatTime(localTimer)}</span>
+                  </div>
+              ) : isOccupied ? (
+                <React.Fragment>
+                  {isNesting ? <div className="border border-green-500/30 bg-green-900/20 p-2 rounded"><p className="font-bold text-lg text-green-400 flex items-center gap-2"><Layers className="w-5 h-5"/> Nesting Activo</p><p className="text-xs text-green-300 mt-1">{nestingTasks.length} pedidos en proceso</p></div> 
+                  : isCleaning ? <div className="text-cyan-400"><p className="font-bold text-lg">{machine.maintenanceReason || 'Limpieza General'}</p></div>
+                  : <p className="font-bold text-lg text-white">#{currentOrder?.id} - {currentOrder?.product}</p>}
+                  
+                  <div className="mt-2 text-sm"><span className="text-gray-400">Operario: </span><span className="font-bold text-white">{isNesting ? nestingTasks?.[0]?.operator : isCleaning ? machine.operator : currentTask?.operator}</span></div>
+                  <div className="mt-1 text-sm"><span className="text-gray-400">Tiempo: </span><span className="font-mono font-bold text-red-400 text-base">{formatTime(localTimer)}</span></div>
+                  {currentOrder?.notes && <div className="mt-2 p-2 bg-yellow-900/30 border border-yellow-700 rounded text-xs text-yellow-200 italic flex gap-1"><FileText className="w-3 h-3 flex-shrink-0" /> {currentOrder.notes}</div>}
+                </React.Fragment>
+              ) : <p className="font-bold text-lg text-gray-500">Esperando {isCleaning ? 'Limpieza' : 'trabajo'}...</p>}
+            </div>
+
+            {!isMaintenance && !isCleaning && (
+                <div className="bg-gray-900 p-4 rounded-lg mb-4 border border-gray-700">
+                <p className="text-gray-400 text-xs uppercase mb-1">Próximo en Cola:</p>
+                {nextNesting ? <div className="flex items-center gap-2 text-green-400 font-bold"><Layers className="w-4 h-4" />{nextNesting.name}</div> : nextOrder ? <p className="font-bold text-md text-white">#{nextOrder.id} - {nextOrder.product}</p> : <p className="font-bold text-md text-gray-500">Cola vacía</p>}
+                </div>
+            )}
+
+            {!readOnly && (
+                <button className={isMaintenance ? "w-full py-3 px-5 rounded-lg font-bold text-sm uppercase bg-orange-600 hover:bg-orange-500 text-white flex justify-center gap-2" : buttonClass} disabled={actionDisabled && !isMaintenance} onClick={isMaintenance ? onToggleMaintenance : onAction}>
+                    {isMaintenance ? <><CheckCircle className="w-4 h-4"/> FINALIZAR MANTENIMIENTO</> : <>{actionType === 'start' && <Play className="w-4 h-4" />}{actionType === 'finish' && <StopCircle className="w-4 h-4" />}{actionLabel}</>}
+                </button>
+            )}
+          </div>
+        );
+      };
+
+      const JobModal = ({ machineId, isOpen, onClose, queueTasks, masterOrders, users, onStart, tasks, nestings, manualSchedule }) => {
+        const [selectedOperator, setSelectedOperator] = useState('');
+        const [selectedTasks, setSelectedTasks] = useState([]);
+        const [selectedNesting, setSelectedNesting] = useState(null);
+        const [showAllTasks, setShowAllTasks] = useState(false);
+        const today = new Date();
+        today.setHours(0,0,0,0);
+
+        if (!isOpen) return null;
+
+        const isNestingMachine = NESTING_MACHINES.includes(machineId);
+        
+        const nestingsList = [];
+        const scheduledTodayList = [];
+        const otherList = [];
+
+        queueTasks.forEach(id => {
+            if (id.startsWith('NEST-')) {
+                const n = nestings[id];
+                if (n) nestingsList.push(n);
+            } else {
+                const t = tasks.find(tsk => tsk.id === id);
+                if (t) {
+                    const scheduledDateStr = manualSchedule[id];
+                    let isScheduledToday = false;
+                    if (scheduledDateStr) {
+                        const schedDate = new Date(scheduledDateStr);
+                        if (schedDate.setHours(0,0,0,0) <= today.getTime()) {
+                            isScheduledToday = true;
+                        }
+                    }
+                    if (isScheduledToday) {
+                        scheduledTodayList.push(t);
+                    } else {
+                        otherList.push(t);
+                    }
+                }
+            }
+        });
+
+        const sortByDelivery = (a, b) => {
+            const orderA = masterOrders[a.masterOrderId] || {};
+            const orderB = masterOrders[b.masterOrderId] || {};
+            const dateA = new Date(orderA.deliveryDate).getTime();
+            const dateB = new Date(orderB.deliveryDate).getTime();
+            return dateA - dateB;
+        };
+
+        scheduledTodayList.sort(sortByDelivery);
+        otherList.sort(sortByDelivery);
+
+        const handleTaskToggle = (taskId) => {
+            if (selectedNesting) setSelectedNesting(null);
+            if (isNestingMachine) {
+                setSelectedTasks(prev => prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]);
+            } else {
+                setSelectedTasks([taskId]);
+            }
+        };
+
+        const handleNestingSelect = (nesting) => {
+            if (selectedNesting === nesting.id) {
+                setSelectedNesting(null);
+                setSelectedTasks([]);
+            } else {
+                setSelectedNesting(nesting.id);
+                setSelectedTasks(nesting.taskIds);
+            }
+        };
+
+        const handleSubmit = () => {
+            if (!selectedOperator) return alert('Seleccione un operario');
+            if (selectedTasks.length === 0) return alert('Seleccione al menos un trabajo');
+            onStart(selectedTasks, selectedOperator);
+            onClose();
+            setSelectedOperator('');
+            setSelectedTasks([]);
+            setSelectedNesting(null);
+        };
+
+        const checkDependency = (task) => {
+            if (machineId === 'laser' || machineId === 'water') return true;
+            const orderTasks = tasks.filter(t => t.masterOrderId === task.masterOrderId);
+            const cuttingTask = orderTasks.find(t => t.machine === 'laser' || t.machine === 'water');
+            if (cuttingTask && cuttingTask.status !== 'completed') return false;
+            return true;
+        };
+
+        const renderTaskItem = (task, isScheduled) => {
+            const order = masterOrders[task.masterOrderId];
+            if (!order) return null;
+            const dDate = new Date(order.deliveryDate);
+            const isOverdue = dDate < today;
+            const isReady = checkDependency(task);
+            return (
+                <div key={task.id} onClick={() => isReady && handleTaskToggle(task.id)} className={`p-3 rounded-lg border flex flex-col gap-2 transition-all relative ${!isReady ? 'opacity-50 cursor-not-allowed bg-gray-800 border-gray-700' : selectedTasks.includes(task.id) ? 'bg-blue-900/30 border-blue-500 cursor-pointer' : isScheduled ? 'bg-blue-900/10 border-blue-500/50 hover:bg-blue-900/20 cursor-pointer' : isOverdue ? 'bg-red-900/10 border-red-500 cursor-pointer' : 'bg-gray-800 border-gray-700 hover:border-gray-500 cursor-pointer'}`}>
+                    {isScheduled && <div className="absolute -top-2 -right-1 bg-blue-600 text-white text-[9px] px-2 py-0.5 rounded-full font-bold shadow-sm z-10">📅 PROGRAMADO HOY</div>}
+                    <div className="flex items-center gap-3">
+                        {!isReady ? <Lock className="w-4 h-4 text-gray-500"/> : <input type={isNestingMachine ? "checkbox" : "radio"} checked={selectedTasks.includes(task.id)} readOnly className="w-5 h-5 accent-blue-600" />}
+                        <div className="flex-grow"><div className="flex justify-between items-start"><div className={`font-bold ${!isReady ? 'text-gray-500' : isOverdue ? 'text-red-400' : 'text-white'}`}>#{order.id} - {order.product}</div>{!isReady && <span className="text-[10px] bg-gray-700 text-gray-400 px-1 rounded ml-2">ESPERANDO CORTE</span>}</div><div className="flex justify-between items-center mt-1"><span className="text-xs text-gray-400">{order.client}</span><span className="text-xs text-gray-500">{dDate.toLocaleDateString()}</span></div></div>
+                    </div>
+                    {order.notes && (
+                      <div className="text-xs text-yellow-300 bg-yellow-900/30 p-1 rounded flex justify-between items-center">
+                        <div className="flex gap-1 items-center">
+                          <FileText className="w-3 h-3"/> 
+                          <span>{order.notes}</span>
+                        </div>
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            // Aquí se podría añadir la funcionalidad de editar notas directamente
+                          }}
+                          className="text-yellow-600 hover:text-yellow-400"
+                          title="Editar notas"
+                        >
+                          <Edit2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                </div>
+            );
+        };
+
+        return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm animate-fade-in no-print">
+            <div className="bg-gray-800 rounded-xl w-full max-w-lg p-6 border border-gray-700 shadow-2xl max-h-[90vh] overflow-hidden flex flex-col">
+                <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-4">
+                    <h3 className="text-2xl font-bold text-white">Iniciar Trabajo</h3>
+                    <div className="flex items-center gap-4">
+                        <div className="flex items-center gap-2 bg-gray-900 px-2 py-1 rounded-lg border border-gray-600">
+                            <span className={`text-[10px] font-bold ${!showAllTasks ? 'text-blue-400' : 'text-gray-500'}`}>PLANIFICADO</span>
+                            <button onClick={() => setShowAllTasks(!showAllTasks)} className="text-white hover:text-blue-400 transition-colors">
+                                {showAllTasks ? <ToggleRight className="w-6 h-6 text-blue-500"/> : <ToggleLeft className="w-6 h-6 text-gray-500"/>}
+                            </button>
+                            <span className={`text-[10px] font-bold ${showAllTasks ? 'text-blue-400' : 'text-gray-500'}`}>VER TODO</span>
+                        </div>
+                        <button onClick={onClose} className="text-gray-400 hover:text-white"><X className="w-8 h-8" /></button>
+                    </div>
+                </div>
+                
+                <div className="mb-6">
+                    <label className="block text-gray-400 text-sm mb-2">Operario</label>
+                    <select className="w-full bg-gray-900 border border-gray-700 text-white rounded-lg p-3 outline-none focus:ring-2 focus:ring-blue-500" value={selectedOperator} onChange={(e) => setSelectedOperator(e.target.value)}><option value="">-- Seleccione un operario --</option>{users.map(u => <option key={u} value={u}>{u}</option>)}</select>
+                </div>
+                
+                <div className="mb-6 flex-grow overflow-hidden flex flex-col">
+                    <h4 className="text-white font-bold mb-2 flex justify-between items-center">
+                        <span>Trabajos Disponibles</span>
+                        <span className="text-xs font-normal text-gray-400">{scheduledTodayList.length} para hoy / {otherList.length} en cola</span>
+                    </h4>
+                    
+                    <div className="bg-gray-900 border border-gray-700 rounded-lg overflow-y-auto p-2 space-y-2 flex-grow">
+                        {nestingsList.map(nesting => (
+                            <div key={nesting.id} onClick={() => handleNestingSelect(nesting)} className={`p-3 rounded-lg border cursor-pointer ${selectedNesting === nesting.id ? 'bg-green-900/40 border-green-500' : 'bg-gray-800 border-green-800'}`}>
+                                <div className="flex items-center gap-3"><Layers className="w-5 h-5 text-green-500" /><div><div className="font-bold text-white text-sm">{nesting.name}</div><div className="text-xs text-green-400">{nesting.taskIds.length} pedidos</div></div></div>
+                                <div className="mt-2 text-xs text-gray-400 border-t border-green-800/50 pt-1">
+                                    Contiene: {nesting.taskIds.map(tid => {
+                                        const t = tasks.find(tsk => tsk.id === tid);
+                                        return t ? masterOrders[t.masterOrderId]?.product : '';
+                                    }).filter(Boolean).join(', ')}
+                                </div>
+                            </div>
+                        ))}
+
+                        {scheduledTodayList.length > 0 && (
+                            <div className="space-y-2">
+                                {scheduledTodayList.map(task => renderTaskItem(task, true))}
+                            </div>
+                        )}
+
+                        {scheduledTodayList.length > 0 && showAllTasks && otherList.length > 0 && <div className="border-t border-gray-700 my-2 pt-2 text-center text-xs text-gray-500">--- Cola General ---</div>}
+
+                        {((showAllTasks) || (scheduledTodayList.length === 0 && nestingsList.length === 0)) ? (
+                            <div className="space-y-2">
+                                {otherList.map(task => renderTaskItem(task, false))}
+                            </div>
+                        ) : (
+                            otherList.length > 0 && <div className="text-center text-xs text-gray-500 py-4 italic">Hay {otherList.length} pedidos más en cola general. Activa "VER TODO" para verlos.</div>
+                        )}
+
+                        {queueTasks.length === 0 && <p className="text-gray-500 text-center py-4">No hay trabajos en espera.</p>}
+                    </div>
+                </div>
+                <button onClick={handleSubmit} className="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3 rounded-lg shadow-lg disabled:opacity-50 disabled:cursor-not-allowed transition-all" disabled={!selectedOperator || selectedTasks.length === 0}>
+                {selectedNesting ? 'INICIAR NESTING' : 'INICIAR TRABAJO'}
+                </button>
+            </div>
+            </div>
+        );
+      };
+
+      const StopJobModal = ({ isOpen, onClose, onConfirm, machineName }) => {
+        if (!isOpen) return null;
+        return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm animate-fade-in no-print">
+            <div className="bg-gray-800 rounded-xl w-full max-w-md p-6 border border-gray-700 shadow-2xl">
+                <div className="flex justify-between items-center mb-4 border-b border-gray-700 pb-2"><h3 className="text-xl font-bold text-white">¿Detener Trabajo?</h3><button onClick={onClose} className="text-gray-400 hover:text-white"><XCircle className="w-6 h-6" /></button></div>
+                <p className="text-gray-300 mb-6">La máquina <span className="font-bold text-blue-400">{machineName}</span> está ocupada.</p>
+                <div className="space-y-3"><button onClick={() => onConfirm('finish')} className="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3 rounded-lg flex items-center justify-center gap-2"><CheckCircle className="w-5 h-5" /> TERMINADO</button><button onClick={() => onConfirm('pause')} className="w-full bg-yellow-600 hover:bg-yellow-500 text-white font-bold py-3 rounded-lg flex items-center justify-center gap-2"><PauseCircle className="w-5 h-5" /> PAUSAR</button><button onClick={onClose} className="w-full bg-gray-700 hover:bg-gray-600 text-gray-300 font-bold py-2 rounded-lg mt-2">Cancelar</button></div>
+            </div>
+            </div>
+        );
+      };
+
+      const MaintenanceModal = ({ isOpen, onClose, onStart, users, machineName }) => {
+          const [operator, setOperator] = useState('');
+          const [reason, setReason] = useState('');
+
+          if (!isOpen) return null;
+
+          return (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm animate-fade-in no-print">
+                  <div className="bg-gray-800 rounded-xl w-full max-w-md p-6 border border-gray-700 shadow-2xl">
+                      <div className="flex justify-between items-center mb-4 border-b border-gray-700 pb-2">
+                          <h3 className="text-xl font-bold text-white flex items-center gap-2"><Wrench className="w-5 h-5 text-orange-500"/> Mantenimiento / Avería</h3>
+                          <button onClick={onClose} className="text-gray-400 hover:text-white"><X className="w-6 h-6"/></button>
+                      </div>
+                      <p className="text-sm text-gray-400 mb-4">Iniciar reparación en <span className="font-bold text-white">{machineName}</span></p>
+                      <div className="space-y-4">
+                          <div>
+                              <label className="block text-gray-400 text-xs font-bold mb-1">Operario Responsable</label>
+                              <select className="w-full bg-gray-900 border border-gray-700 text-white rounded p-2" value={operator} onChange={e => setOperator(e.target.value)}>
+                                  <option value="">-- Seleccionar --</option>
+                                  {users.map(u => <option key={u} value={u}>{u}</option>)}
+                              </select>
+                          </div>
+                          <div>
+                              <label className="block text-gray-400 text-xs font-bold mb-1">Motivo (Opcional)</label>
+                              <input type="text" className="w-full bg-gray-900 border border-gray-700 text-white rounded p-2" value={reason} onChange={e => setReason(e.target.value)} placeholder="Ej. Cambio de lente" />
+                          </div>
+                          <button onClick={() => onStart(operator, reason)} disabled={!operator} className="w-full bg-orange-600 hover:bg-orange-500 text-white font-bold py-2 rounded disabled:opacity-50">INICIAR MANTENIMIENTO</button>
+                      </div>
+                  </div>
+              </div>
+          );
+      };
+
+      const CleaningModal = ({ isOpen, onClose, onStart, users }) => {
+          const [operator, setOperator] = useState('');
+          const [task, setTask] = useState('');
+
+          if (!isOpen) return null;
+
+          return (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm animate-fade-in no-print">
+                  <div className="bg-gray-800 rounded-xl w-full max-w-md p-6 border border-gray-700 shadow-2xl">
+                      <div className="flex justify-between items-center mb-4 border-b border-gray-700 pb-2">
+                          <h3 className="text-xl font-bold text-white flex items-center gap-2"><Brush className="w-5 h-5 text-cyan-400"/> Limpieza / Tareas Taller</h3>
+                          <button onClick={onClose} className="text-gray-400 hover:text-white"><X className="w-6 h-6"/></button>
+                      </div>
+                      <div className="space-y-4">
+                          <div>
+                              <label className="block text-gray-400 text-xs font-bold mb-1">Operario</label>
+                              <select className="w-full bg-gray-900 border border-gray-700 text-white rounded p-2" value={operator} onChange={e => setOperator(e.target.value)}>
+                                  <option value="">-- Seleccionar --</option>
+                                  {users.map(u => <option key={u} value={u}>{u}</option>)}
+                              </select>
+                          </div>
+                          <div>
+                              <label className="block text-gray-400 text-xs font-bold mb-1">Tarea a Realizar</label>
+                              <input type="text" className="w-full bg-gray-900 border border-gray-700 text-white rounded p-2" value={task} onChange={e => setTask(e.target.value)} placeholder="Ej. Barrer zona láser, Vaciar cubos..." />
+                          </div>
+                          <button onClick={() => onStart(operator, task)} disabled={!operator || !task} className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-2 rounded disabled:opacity-50">INICIAR TAREA</button>
+                      </div>
+                  </div>
+              </div>
+          );
+      };
+
+      const EditNotesModal = ({ isOpen, onClose, order, onSave }) => {
+        const [notes, setNotes] = useState('');
+        
+        useEffect(() => {
+          if (order && order.notes !== undefined) {
+            setNotes(order.notes);
+          }
+        }, [order]);
+
+        if (!isOpen || !order) return null;
+
+        return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-70 backdrop-blur-sm animate-fade-in no-print">
+              <div className="bg-gray-800 rounded-xl w-full max-w-md p-6 border border-gray-700 shadow-2xl">
+                  <div className="flex justify-between items-center mb-4 border-b border-gray-700 pb-2">
+                      <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                          <Edit2 className="w-5 h-5 text-yellow-500"/> 
+                          Editar Notas - Pedido #{order.id}
+                      </h3>
+                      <button onClick={onClose} className="text-gray-400 hover:text-white">
+                          <X className="w-6 h-6"/>
+                      </button>
+                  </div>
+                  
+                  <div className="mb-6">
+                      <p className="text-gray-300 mb-2">
+                          <span className="font-bold text-gray-400">Cliente:</span> {order.client}
+                      </p>
+                      <p className="text-gray-300 mb-4">
+                          <span className="font-bold text-gray-400">Producto:</span> {order.product}
+                      </p>
+                      
+                      <label className="block text-gray-400 text-sm font-bold mb-2">
+                          Notas / Instrucciones
+                      </label>
+                      <textarea 
+                          className="w-full bg-gray-900 border border-gray-700 text-white rounded p-3 h-32 resize-none"
+                          value={notes}
+                          onChange={(e) => setNotes(e.target.value)}
+                          placeholder="Añade notas, instrucciones especiales, observaciones..."
+                      />
+                      <p className="text-xs text-gray-500 mt-1">
+                          Estas notas serán visibles en todas las vistas del sistema
+                      </p>
+                  </div>
+                  
+                  <div className="flex gap-3">
+                      <button 
+                          onClick={() => onSave(order.id, notes)}
+                          className="flex-1 bg-yellow-600 hover:bg-yellow-500 text-white font-bold py-2 rounded transition-colors"
+                      >
+                          GUARDAR NOTAS
+                      </button>
+                      <button 
+                          onClick={onClose}
+                          className="flex-1 bg-gray-700 hover:bg-gray-600 text-gray-300 font-bold py-2 rounded transition-colors"
+                      >
+                          CANCELAR
+                      </button>
+                  </div>
+              </div>
+            </div>
+        );
+      };
+
+      const Dashboard = ({ state, onMachineAction, onClearCompleted, onForceCompleteOrder, currentUser, onToggleMaintenance, onToggleCleaning, onEditNotes }) => {
+        const machines = Object.keys(state.machines);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const isAdmin = currentUser.role === 'admin';
+        const canOperate = isAdmin || currentUser.role === 'operator';
+
+        const sortedOrders = Object.values(state.masterOrders || {}).sort((a, b) => {
+            const dateA = new Date(a.deliveryDate).getTime();
+            const dateB = new Date(b.deliveryDate).getTime();
+            if (isNaN(dateA)) return 1; if (isNaN(dateB)) return -1;
+            return dateA - dateB;
+        });
+
+        return (
+            <div className="space-y-8 animate-fade-in">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-6">
+                {machines.map(machineId => {
+                const machineState = state.machines[machineId];
+                const isOccupied = machineState.status === 'ocupada';
+                const isMaintenance = machineState.status === 'mantenimiento';
+                const isCleaning = machineId === 'cleaning';
+                const queue = state.queues[machineId] || [];
+                let currentTask, nestingTasks, nextTask, nextOrder, nextNesting, currentOrder;
+
+                if (isOccupied && machineState.currentTaskId && !isCleaning) {
+                    if (machineState.currentTaskId.startsWith('NESTING-')) {
+                         nestingTasks = state.tasks.filter(t => t.machine === machineId && t.status === 'in_progress');
+                    } else {
+                        currentTask = state.tasks.find(t => t.id === machineState.currentTaskId);
+                        if (currentTask) currentOrder = state.masterOrders[currentTask.masterOrderId];
+                    }
+                }
+                
+                if (queue.length > 0 && !isMaintenance && !isCleaning) {
+                    const firstId = queue[0];
+                    if (firstId.startsWith('NEST-')) {
+                         nextNesting = state.nestings[firstId];
+                    } else {
+                         nextTask = state.tasks.find(t => t.id === firstId);
+                         if (nextTask) nextOrder = state.masterOrders[nextTask.masterOrderId];
+                    }
+                }
+
+                let actionLabel = 'SIN COLA', actionType = 'disabled', actionDisabled = true;
+                
+                if (isCleaning) {
+                    if (isOccupied) { actionLabel = 'FINALIZAR'; actionType = 'finish'; actionDisabled = false; }
+                    else { actionLabel = 'INICIAR TAREA'; actionType = 'start'; actionDisabled = false; }
+                } else if (canOperate) {
+                    if (isOccupied) { actionLabel = 'FINALIZAR TRABAJO'; actionType = 'finish'; actionDisabled = false; }
+                    else if (queue.length > 0) { actionLabel = 'ELEGIR TRABAJO'; actionType = 'start'; actionDisabled = false; }
+                }
+
+                const handleAction = isCleaning ? onToggleCleaning : () => onMachineAction(machineId);
+
+                return <MachineCard key={machineId} machineId={machineId} machine={machineState} currentTask={currentTask} nestingTasks={nestingTasks} nextTask={nextTask} nextOrder={nextOrder} nextNesting={nextNesting} currentOrder={currentOrder} onAction={handleAction} onToggleMaintenance={() => onToggleMaintenance(machineId)} actionLabel={actionLabel} actionType={actionType} actionDisabled={actionDisabled} readOnly={!canOperate} />;
+                })}
+            </div>
+
+            <div className="bg-gray-800 rounded-xl border border-gray-700 overflow-hidden shadow-lg card">
+                <div className="p-5 border-b border-gray-700 flex justify-between items-center bg-gray-800">
+                <h2 className="text-xl font-light text-gray-200">ESTADO GENERAL DE PEDIDOS</h2>
+                {isAdmin && <button onClick={onClearCompleted} className="px-4 py-2 border border-yellow-500 text-yellow-500 rounded hover:bg-yellow-500 hover:text-gray-900 transition-colors text-sm font-bold no-print">Limpiar Completados</button>}
+                </div>
+                <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                    <thead><tr className="bg-gray-900 text-gray-400 text-sm uppercase"><th className="p-4 border-b border-gray-700">ID Pedido</th><th className="p-4 border-b border-gray-700">Cliente / Producto</th><th className="p-4 border-b border-gray-700">Procesos</th><th className="p-4 border-b border-gray-700">Progreso</th><th className="p-4 border-b border-gray-700">F. Entrega</th>{isAdmin && <th className="p-4 border-b border-gray-700 no-print">Acciones</th>}</tr></thead>
+                    <tbody className="divide-y divide-gray-700">
+                    {sortedOrders.map((order) => {
+                        const orderTasks = state.tasks.filter(t => t.masterOrderId === order.id);
+                        const total = (order.steps || []).length;
+                        const completed = orderTasks.filter(t => t.status === 'completed').length;
+                        const progress = total > 0 ? (completed / total) * 100 : 0;
+                        const deliveryDate = new Date(order.deliveryDate);
+                        const isOverdue = deliveryDate < today && progress < 100;
+                        
+                        const processSummary = orderTasks.map(t => {
+                           let icon = <Clock className="w-3 h-3 text-gray-500" />;
+                           if (t.status === 'completed') icon = <CheckCircle className="w-3 h-3 text-green-500" />;
+                           else if (t.status === 'in_progress') icon = <PlayCircle className="w-3 h-3 text-red-500 animate-pulse" />;
+                           else if (t.status === 'incidence') icon = <AlertTriangle className="w-3 h-3 text-yellow-500" />;
+                           return <span key={t.id} className="inline-flex items-center gap-1 mr-3 text-xs" title={isAdmin && t.estimatedTime ? `Est: ${t.estimatedTime}m` : ''}><span className="text-gray-400 font-bold">{MACHINE_NAMES[t.machine]}:</span> {icon} {isAdmin && t.estimatedTime > 0 && <span className="text-[9px] text-gray-600 ml-0.5">({t.estimatedTime}m)</span>}</span>;
+                        });
+
+                        return (
+                        <tr key={order.id} className={`${isOverdue ? 'bg-red-900/20' : 'hover:bg-gray-700/30'} transition-colors border-l-4 ${isOverdue ? 'border-l-red-500' : 'border-l-transparent'}`}>
+                            <td className="p-4 font-bold text-white">
+                                <div className="flex items-center gap-2">
+                                  #{order.id}
+                                  <button 
+                                    onClick={() => onEditNotes && onEditNotes(order)}
+                                    className="text-yellow-600 hover:text-yellow-400 transition-colors p-1"
+                                    title="Editar notas"
+                                  >
+                                    <Edit2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                                {order.notes && (
+                                  <div className="text-[10px] text-yellow-400 font-normal italic mt-1 flex items-center gap-1">
+                                    <FileText className="w-3 h-3"/> 
+                                    <span className="truncate max-w-[150px]">{order.notes}</span>
+                                  </div>
+                                )}
+                            </td>
+                            <td className="p-4"><div className="text-white font-medium">{order.client}</div><div className="text-gray-400 text-sm">{order.product}</div></td>
+                            <td className="p-4">{processSummary}</td>
+                            <td className="p-4 w-48"><div className="w-full bg-gray-900 rounded-full h-2.5 overflow-hidden"><div className={`h-2.5 rounded-full ${isOverdue ? 'bg-red-500' : 'bg-green-500'}`} style={{ width: `${progress}%` }}></div></div><div className="text-right text-xs text-gray-400 mt-1">{Math.round(progress)}%</div></td>
+                            <td className={`p-4 font-bold ${isOverdue ? 'text-red-400' : 'text-white'}`}>{isNaN(deliveryDate.getTime()) ? 'Sin Fecha' : deliveryDate.toLocaleDateString()}</td>
+                            {isAdmin && <td className="p-4 no-print">{progress < 100 && <button onClick={() => onForceCompleteOrder(order.id)} className="text-xs border border-green-600 text-green-500 hover:bg-green-600 hover:text-white px-2 py-1 rounded">Forzar Fin</button>}</td>}
+                        </tr>
+                        );
+                    })}
+                    </tbody>
+                </table>
+                </div>
+            </div>
+            </div>
+        );
+      };
+
+      const Planning = ({ state, onAddOrder, onReorderQueue, onAddIncidence, onResolveIncidence, onBatchAddOrders, onSortQueues, onCancelOrder, onCreateNesting, onUngroupNesting, onEditNotes }) => {
+        const [draggedItem, setDraggedItem] = useState(null);
+        const [isDragOverIncidence, setIsDragOverIncidence] = useState(false);
+        const [formData, setFormData] = useState({ ot: '', client: '', product: '', deliveryDate: '', steps: [], estimatedTimes: {}, notes: '', scheduledDates: {} });
+        const [selectedForNesting, setSelectedForNesting] = useState([]);
+        const fileInputRef = useRef(null);
+        const today = new Date();
+        today.setHours(0,0,0,0);
+
+        const handleDragStart = (e, taskId, machine) => { setDraggedItem({ id: taskId, machine }); };
+        const handleDrop = (e, targetMachine, targetTaskId) => {
+            e.preventDefault();
+            if (!draggedItem || draggedItem.machine !== targetMachine) return;
+            const currentQueue = state.queues[targetMachine] || [];
+            const queueWithoutItem = currentQueue.filter(id => id !== draggedItem.id);
+            const dropIndex = targetTaskId ? queueWithoutItem.indexOf(targetTaskId) : queueWithoutItem.length;
+            const newQueue = [...queueWithoutItem.slice(0, dropIndex), draggedItem.id, ...queueWithoutItem.slice(dropIndex)];
+            onReorderQueue(targetMachine, newQueue);
+            setDraggedItem(null);
+        };
+
+        const handleIncidenceDrop = (e) => {
+            e.preventDefault();
+            setIsDragOverIncidence(false);
+            if (!draggedItem) return;
+            setTimeout(() => {
+                const reason = prompt('Motivo de incidencia para el pedido seleccionado:');
+                if (reason) onAddIncidence(draggedItem.id, reason);
+            }, 50);
+            setDraggedItem(null);
+        };
+
+        const handleSubmit = (e) => {
+            e.preventDefault();
+            if (formData.steps.length === 0) return alert('Seleccione al menos un proceso');
+            onAddOrder(formData);
+            setFormData({ ot: '', client: '', product: '', deliveryDate: '', steps: [], estimatedTimes: {}, notes: '', scheduledDates: {} });
+        };
+        const toggleStep = (step) => {
+            setFormData(prev => ({ ...prev, steps: prev.steps.includes(step) ? prev.steps.filter(s => s !== step) : [...prev.steps, step] }));
+        };
+        const handleTimeChange = (step, val) => {
+            setFormData(prev => ({ ...prev, estimatedTimes: { ...prev.estimatedTimes, [step]: parseInt(val) || 0 } }));
+        };
+        const handleScheduledDateChange = (step, val) => {
+            setFormData(prev => ({ ...prev, scheduledDates: { ...prev.scheduledDates, [step]: val } }));
+        };
+
+        const toggleNestingSelection = (taskId) => {
+            setSelectedForNesting(prev => prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]);
+        };
+
+        const createNesting = () => {
+            if (selectedForNesting.length < 2) return alert("Selecciona al menos 2 pedidos para agrupar.");
+            const name = prompt("Nombre para el grupo de Nesting:", `Nesting ${new Date().toLocaleDateString()}`);
+            if (name) {
+                onCreateNesting(selectedForNesting, name);
+                setSelectedForNesting([]);
+            }
+        };
+
+        const handleFileImport = (e) => {
+            const file = e.target.files?.[0];
+            if(!file) return;
+            const reader = new FileReader();
+            reader.onload = (evt) => {
+                try {
+                    const data = evt.target?.result;
+                    const workbook = XLSX.read(data, { type: 'binary', cellDates: true });
+                    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+                    const jsonData = XLSX.utils.sheet_to_json(sheet, { header: "A", defval: "" });
+                    const ordersMap = {};
+
+                    jsonData.forEach((row, idx) => {
+                        if (idx === 0) return;
+                        const ot = String(row['F'] || '').trim();
+                        if (!ot || ot.toLowerCase().includes('documento')) return;
+
+                        const client = String(row['H'] || '').trim();
+                        const product = String(row['J'] || '').trim();
+                        let deliveryDate = new Date().toISOString().split('T')[0];
+                        let rawDate = row['E'];
+                        if (rawDate) {
+                             if (rawDate instanceof Date) deliveryDate = rawDate.toISOString().split('T')[0];
+                             else if (typeof rawDate === 'number') { const d = new Date(Math.round((rawDate - 25569) * 86400 * 1000)); if(!isNaN(d.getTime())) deliveryDate = d.toISOString().split('T')[0]; }
+                             else if (typeof rawDate === 'string') { const d = new Date(rawDate); if(!isNaN(d.getTime())) deliveryDate = d.toISOString().split('T')[0]; }
+                        }
+
+                        if (!ordersMap[ot]) ordersMap[ot] = { ot, client, product, deliveryDate, steps: [], estimatedTimes: {}, notes: '' };
+                        
+                        const resourceCode = String(row['B'] || '').trim(); 
+                        const time = parseInt(row['D']) || 0;
+                        const notes = String(row['K'] || '').trim(); 
+                        if (notes) ordersMap[ot].notes = notes;
+                        
+                        let machine = null;
+                        if (resourceCode === '202') machine = 'laser';
+                        else if (resourceCode === '203') machine = 'water';
+                        else if (resourceCode === '301') machine = 'bender';
+                        else if (['401', '2504', '2503', '2508'].some(c => resourceCode.includes(c))) machine = 'mecanizado'; 
+
+                        if (machine) {
+                            if (!ordersMap[ot].steps.includes(machine)) ordersMap[ot].steps.push(machine);
+                            ordersMap[ot].estimatedTimes[machine] = (ordersMap[ot].estimatedTimes[machine] || 0) + time;
+                        }
+                    });
+
+                    const validOrders = Object.values(ordersMap).filter(o => o.steps.length > 0);
+                    if (validOrders.length > 0) onBatchAddOrders(validOrders);
+                    else alert("No se encontraron datos válidos. Revisa columnas F,H,J,E,B.");
+                    e.target.value = '';
+                } catch (err) { console.error(err); alert("Error leyendo archivo."); }
+            };
+            reader.readAsBinaryString(file);
+        };
+
+        const productionMachines = Object.keys(state.queues).filter(k => k !== 'cleaning');
+        const incidences = state.incidences || [];
+
+        return (
+            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 animate-fade-in">
+                <div className="lg:col-span-1 space-y-6 no-print">
+                    <div className="bg-gray-800 p-6 rounded-xl border border-gray-700 shadow-lg">
+                        <h2 className="text-xl font-bold mb-4 text-white flex items-center gap-2"><Plus className="w-5 h-5"/> Añadir Manual</h2>
+                        <form onSubmit={handleSubmit} className="space-y-4">
+                            <input required type="text" placeholder="OT" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={formData.ot} onChange={e => setFormData({...formData, ot: e.target.value})} />
+                            <input required type="text" placeholder="Cliente" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={formData.client} onChange={e => setFormData({...formData, client: e.target.value})} />
+                            <input required type="text" placeholder="Producto" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={formData.product} onChange={e => setFormData({...formData, product: e.target.value})} />
+                            <input required type="date" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={formData.deliveryDate} onChange={e => setFormData({...formData, deliveryDate: e.target.value})} />
+                            <textarea placeholder="Notas / Instrucciones" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white text-sm h-20" value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})}></textarea>
+                            <div className="grid grid-cols-1 gap-2 mt-2">
+                                {Object.keys(MACHINE_NAMES).filter(k => k !== 'cleaning').map(k => (
+                                    <div key={k} className="flex flex-col mb-2 p-2 border border-gray-700 rounded bg-gray-800/50">
+                                        <label className="flex items-center space-x-2 text-sm text-gray-300 font-bold mb-1">
+                                            <input type="checkbox" className="rounded text-green-500 bg-gray-700" checked={formData.steps.includes(k)} onChange={() => toggleStep(k)} />
+                                            <span>{MACHINE_NAMES[k]}</span>
+                                        </label>
+                                        {formData.steps.includes(k) && (
+                                            <div className="flex gap-2">
+                                                <div className="flex-1">
+                                                    <span className="text-[10px] text-gray-500 block">Tiempo (min)</span>
+                                                    <input type="number" placeholder="Min" className="w-full bg-gray-900 border border-gray-600 rounded p-1 text-xs" onChange={(e) => handleTimeChange(k, e.target.value)} />
+                                                </div>
+                                                <div className="flex-1">
+                                                    <span className="text-[10px] text-gray-500 block">Fecha Prog.</span>
+                                                    <input type="date" className="w-full bg-gray-900 border border-gray-600 rounded p-1 text-xs text-white" onChange={(e) => handleScheduledDateChange(k, e.target.value)} />
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                            <button type="submit" className="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-2 rounded mt-2">AÑADIR</button>
+                        </form>
+                    </div>
+                    <div className="bg-gray-800 p-6 rounded-xl border border-gray-700 shadow-lg">
+                        <h2 className="text-xl font-bold mb-4 text-blue-400 flex items-center gap-2"><FileSpreadsheet className="w-5 h-5" /> Importación Excel</h2>
+                        <div className="space-y-4 text-xs text-gray-400">
+                             <p><strong>F:</strong> OT | <strong>H:</strong> Cliente | <strong>J:</strong> Prod | <strong>E:</strong> Fecha</p>
+                             <p><strong>B (Recurso):</strong> Determina la máquina</p>
+                             <ul className="ml-4 list-disc">
+                                <li>202 = Láser</li>
+                                <li>203 = Agua</li>
+                                <li>301 = Plegadora</li>
+                                <li>401, 2504, 2503, 2508 = Mecanizado</li>
+                             </ul>
+                             <p><strong>D:</strong> Tiempo (min)</p>
+                             <p><strong>K:</strong> Notas (Opcional)</p>
+                             <div className="relative mt-2">
+                                <input type="file" accept=".xlsx, .xls, .csv" onChange={handleFileImport} ref={fileInputRef} className="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
+                                <div className="bg-blue-600 hover:bg-blue-500 text-white py-2 px-4 rounded text-center cursor-pointer flex items-center justify-center gap-2"><Upload className="w-4 h-4" /> Seleccionar Archivo</div>
+                             </div>
+                        </div>
+                    </div>
+
+                    <div 
+                        className={`bg-gray-800 p-6 rounded-xl border shadow-lg transition-all duration-300 ${isDragOverIncidence ? 'border-yellow-500 bg-gray-700 ring-2 ring-yellow-500/50 scale-105' : 'border-yellow-700/50'}`}
+                        onDragOver={(e) => { e.preventDefault(); setIsDragOverIncidence(true); }}
+                        onDragLeave={() => setIsDragOverIncidence(false)}
+                        onDrop={handleIncidenceDrop}
+                    >
+                       <h2 className="text-xl font-bold mb-4 text-yellow-500 border-b border-yellow-700/50 pb-2 flex items-center justify-between">
+                           <span className="flex items-center gap-2"><AlertTriangle className="w-5 h-5"/> Incidencias</span>
+                           <span className="text-xs font-normal text-yellow-600 border border-yellow-800 rounded px-2 py-1">Arrastra aquí</span>
+                       </h2>
+                       {incidences.length === 0 ? <p className="text-gray-500 text-sm italic py-4 text-center border-2 border-dashed border-gray-700 rounded">Arrastra un pedido aquí para reportar una incidencia</p> : 
+                         <ul className="space-y-3">{incidences.map((inc, idx) => {
+                           const task = state.tasks.find(t => t.id === inc.taskId);
+                           if (!task) return null;
+                           const order = state.masterOrders[task.masterOrderId];
+                           return <li key={idx} className="bg-gray-900 p-3 rounded border border-yellow-800"><div className="font-bold text-white text-sm">#{order.id} - {order.product}</div><div className="text-yellow-500 text-xs mb-2 mt-1">Motivo: {inc.reason}</div><button onClick={() => onResolveIncidence(task.id)} className="text-xs w-full border border-green-600 text-green-500 hover:bg-green-600 hover:text-white py-1 rounded">Resolver</button></li>
+                         })}</ul>}
+                    </div>
+                </div>
+                
+                <div className="lg:col-span-3 flex flex-col gap-4">
+                    <div className="flex justify-between items-center bg-gray-800 p-3 rounded-xl border border-gray-700">
+                        <h3 className="text-white font-bold flex items-center gap-2"><Calendar className="w-5 h-5 text-gray-400"/> Planificación de Colas</h3>
+                        {onSortQueues && (
+                            <button onClick={onSortQueues} className="bg-blue-600 hover:bg-blue-500 text-white text-sm px-3 py-1.5 rounded flex items-center gap-2 font-bold transition-colors shadow">
+                                <Zap className="w-4 h-4" /> Ordenar por Fecha Entrega
+                            </button>
+                        )}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6 h-full">
+                        {productionMachines.map(machineKey => (
+                        <div key={machineKey} className="bg-gray-800 rounded-xl border border-gray-700 flex flex-col h-[70vh] shadow-lg card" onDragOver={(e) => e.preventDefault()} onDragLeave={() => {}} onDrop={(e) => handleDrop(e, machineKey)}>
+                            <h3 className="text-center font-bold text-gray-300 p-3 border-b border-gray-700 bg-gray-800/50 flex justify-between items-center">
+                                {MACHINE_NAMES[machineKey]}
+                                {machineKey === 'laser' && selectedForNesting.length > 0 && <button onClick={createNesting} className="text-xs bg-green-600 px-2 py-1 rounded text-white flex items-center gap-1 animate-pulse"><Unlink className="w-3 h-3"/> Crear Nesting ({selectedForNesting.length})</button>}
+                            </h3>
+                            <div className="flex-grow overflow-y-auto p-2 space-y-2 bg-gray-900/50">
+                            {(state.queues[machineKey] || []).map(itemId => {
+                                if (itemId.startsWith('NEST-')) {
+                                    const nesting = state.nestings[itemId];
+                                    if (!nesting) return null;
+                                    return (
+                                        <div key={itemId} draggable onDragStart={(e) => handleDragStart(e, itemId, machineKey)} className="bg-green-900/40 border border-green-500 p-3 rounded cursor-grab shadow-sm relative group">
+                                            <div className="flex justify-between"><div className="font-bold text-green-300 text-sm flex items-center gap-2"><Layers className="w-4 h-4"/> {nesting.name}</div><button onClick={() => onUngroupNesting(itemId)} className="text-gray-400 hover:text-white" title="Desagrupar"><Unlink className="w-4 h-4"/></button></div>
+                                            <div className="text-xs text-gray-400 mt-1">{nesting.taskIds.length} pedidos agrupados</div>
+                                        </div>
+                                    );
+                                } else {
+                                    const task = state.tasks.find(t => t.id === itemId);
+                                    if (!task) return null;
+                                    const order = state.masterOrders[task.masterOrderId];
+                                    const deliveryDate = new Date(order.deliveryDate);
+                                    const isOverdue = deliveryDate < today;
+                                    const isScheduled = state.manualSchedule && state.manualSchedule[itemId];
+
+                                    return (
+                                        <div key={itemId} draggable onDragStart={(e) => handleDragStart(e, itemId, machineKey)} onDrop={(e) => { e.stopPropagation(); handleDrop(e, machineKey, itemId); }} className={`bg-gray-800 p-3 rounded border cursor-grab shadow-sm relative group ${isOverdue ? 'border-red-500 border-l-4' : 'border-gray-600'}`}>
+                                            {isScheduled && <div className="absolute -top-2 -right-1 bg-blue-600 text-white text-[9px] px-2 py-0.5 rounded-full font-bold shadow-sm z-10">📅 PROGRAMADO</div>}
+                                            <div className="flex justify-between items-start">
+                                                <div className="flex items-center gap-2">
+                                                    {machineKey === 'laser' && <input type="checkbox" checked={selectedForNesting.includes(itemId)} onChange={() => toggleNestingSelection(itemId)} className="w-4 h-4 rounded bg-gray-700 border-gray-500" />}
+                                                    <div><div className="font-bold text-white text-sm">#{order.id}</div><div className="text-xs text-gray-400">{order.client}</div></div>
+                                                </div>
+                                                <div className="flex gap-1">
+                                                    <button onClick={() => onCancelOrder(order.id)} className="text-gray-600 hover:text-red-500"><XCircle className="w-4 h-4" /></button>
+                                                    <button onClick={() => onEditNotes && onEditNotes(order)} className="text-yellow-600 hover:text-yellow-400"><Edit2 className="w-4 h-4" /></button>
+                                                    <button onClick={() => { const r = prompt('Motivo de incidencia:'); if (r) onAddIncidence(itemId, r); }} className="text-yellow-600 hover:text-yellow-400"><AlertTriangle className="w-4 h-4" /></button>
+                                                </div>
+                                            </div>
+                                            <div className="text-xs text-gray-500 mt-1 truncate">{order.product}</div>
+                                            {task.estimatedTime > 0 && <div className="mt-1 text-[10px] text-blue-400">Est: {task.estimatedTime}m</div>}
+                                            {order.notes && (
+                                              <div className="mt-1 text-[10px] text-yellow-300 italic flex items-center gap-1">
+                                                <FileText className="w-3 h-3"/> 
+                                                <span className="truncate">{order.notes}</span>
+                                              </div>
+                                            )}
+                                        </div>
+                                    );
+                                }
+                            })}
+                            </div>
+                        </div>
+                        ))}
+                    </div>
+                </div>
+            </div>
+        );
+      };
+
+      const DailyPlan = ({ state, onMoveTask, onResetPlan, onEditNotes }) => {
+        const [draggedTask, setDraggedTask] = useState(null);
+
+        const getNextWorkDay = (date) => {
+            const next = new Date(date);
+            next.setDate(date.getDate() + 1);
+            if (next.getDay() === 6) next.setDate(date.getDate() + 3); // Sab -> Lun
+            else if (next.getDay() === 0) next.setDate(date.getDate() + 2); // Dom -> Lun
+            return next;
+        };
+
+        const handleDragStart = (e, task) => {
+            setDraggedTask(task);
+            e.dataTransfer.effectAllowed = 'move';
+        };
+
+        const handleDrop = (e, dateStr) => {
+            e.preventDefault();
+            if (draggedTask) {
+                onMoveTask(draggedTask.id, dateStr);
+                setDraggedTask(null);
+            }
+        };
+
+        const planData = useMemo(() => {
+            const days = [];
+            let currentDate = new Date();
+            // Start from today or next working day
+            if (currentDate.getDay() === 6) currentDate.setDate(currentDate.getDate() + 2);
+            if (currentDate.getDay() === 0) currentDate.setDate(currentDate.getDate() + 1);
+
+            // Create 5 working days
+            for (let i = 0; i < 5; i++) {
+                days.push({ 
+                    date: new Date(currentDate), 
+                    dateStr: currentDate.toISOString().split('T')[0],
+                    machines: { laser: [], water: [], bender: [], mecanizado: [] },
+                    load: { laser: 0, water: 0, bender: 0, mecanizado: 0 } 
+                });
+                currentDate = getNextWorkDay(currentDate);
+            }
+
+            const productionMachines = ['laser', 'water', 'bender', 'mecanizado'];
+            const taskMap = {}; // taskId -> assignedDate (timestamp)
+            const manualSchedule = state.manualSchedule || {};
+
+            // 1. Assign Manually Scheduled Tasks First
+            const allPendingTasks = state.tasks.filter(t => t.status === 'pending');
+            const remainingTasks = [];
+
+            allPendingTasks.forEach(task => {
+                if (manualSchedule[task.id]) {
+                    const assignedDate = new Date(manualSchedule[task.id]);
+                    const assignedDateStr = assignedDate.toISOString().split('T')[0];
+                    const dayObj = days.find(d => d.dateStr === assignedDateStr);
+                    
+                    if (dayObj) {
+                        const order = state.masterOrders[task.masterOrderId];
+                        const estimatedMinutes = task.estimatedTime || 60;
+                        const machine = task.machine;
+                        dayObj.machines[machine].push({ ...task, order, estimatedMinutes, isManual: true });
+                        dayObj.load[machine] += estimatedMinutes / 60;
+                        taskMap[task.id] = assignedDate.getTime();
+                    } else {
+                        // If manual date is out of range, put back to auto queue
+                        remainingTasks.push(task);
+                    }
+                } else {
+                    remainingTasks.push(task);
+                }
+            });
+
+            // 2. Sort remaining tasks by DELIVERY DATE (Crucial for anticipation)
+            remainingTasks.sort((a, b) => {
+                const orderA = state.masterOrders[a.masterOrderId];
+                const orderB = state.masterOrders[b.masterOrderId];
+                const dateA = new Date(orderA.deliveryDate).getTime();
+                const dateB = new Date(orderB.deliveryDate).getTime();
+                return dateA - dateB;
+            });
+
+            // 3. Auto-schedule remaining tasks filling gaps
+            remainingTasks.forEach(task => {
+                const order = state.masterOrders[task.masterOrderId];
+                const estimatedMinutes = task.estimatedTime || 60;
+                const machine = task.machine;
+                
+                // Dependency constraint
+                let minDate = new Date();
+                minDate.setHours(0,0,0,0);
+
+                const stepIndex = order.steps.indexOf(machine);
+                if (stepIndex > 0) {
+                    const prevMachine = order.steps[stepIndex - 1];
+                    const prevTask = state.tasks.find(t => t.masterOrderId === task.masterOrderId && t.machine === prevMachine);
+                    
+                    // If previous task scheduled (manual or auto)
+                    if (prevTask && taskMap[prevTask.id]) {
+                        // Must start AFTER previous task is done. Simplified: Next Day or Same day if space?
+                        // Strict safety: Push to next available day after previous task date
+                        let prevTaskDate = new Date(taskMap[prevTask.id]);
+                        // Try to schedule same day if capacity allows, else next day.
+                        // For safety in auto-plan, let's assume sequential days for clarity if possible, or same day if capacity.
+                        minDate = prevTaskDate; 
+                    }
+                }
+
+                // Find first day with capacity
+                for (let day of days) {
+                    if (day.date.getTime() < minDate.getTime()) continue;
+
+                    const currentLoadHours = day.load[machine];
+                    const taskHours = estimatedMinutes / 60;
+
+                    if (currentLoadHours + taskHours <= MAX_DAILY_WORK_HOURS) {
+                        day.machines[machine].push({ ...task, order, estimatedMinutes, isManual: false });
+                        day.load[machine] += taskHours;
+                        taskMap[task.id] = day.date.getTime();
+                        break; 
+                    }
+                }
+            });
+
+            return days;
+        }, [state]);
+
+        return (
+            <div className="h-full flex flex-col animate-fade-in">
+                <div className="flex justify-between items-center mb-4 bg-gray-800 p-4 rounded-xl border border-gray-700 shadow-md">
+                    <h2 className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500 flex items-center gap-3">
+                        <CalendarRange className="w-6 h-6 text-cyan-400"/> Planificación Diaria Inteligente
+                    </h2>
+                    <div className="flex items-center gap-4">
+                        <div className="text-sm text-gray-400 flex items-center gap-2 bg-gray-900 px-3 py-1 rounded border border-gray-700">
+                            <Clock className="w-4 h-4"/> Capacidad: <strong>7.5h</strong>
+                        </div>
+                        <button onClick={onResetPlan} className="bg-gray-700 hover:bg-gray-600 text-white px-3 py-1.5 rounded flex items-center gap-2 text-sm font-bold transition-colors">
+                            <RotateCcw className="w-4 h-4"/> Resetear Plan
+                        </button>
+                    </div>
+                </div>
+
+                <div className="flex-grow overflow-x-auto pb-4">
+                    {/* Fixed container width logic for equal columns */}
+                    <div className="flex gap-4 h-full w-full min-w-[1000px]">
+                        {planData.map((day, idx) => (
+                            <div 
+                                key={idx} 
+                                onDragOver={(e) => e.preventDefault()}
+                                onDrop={(e) => handleDrop(e, day.dateStr)}
+                                className="flex-1 w-0 flex flex-col bg-gray-800 rounded-xl border border-gray-700 shadow-xl overflow-hidden transition-colors hover:bg-gray-750"
+                            >
+                                <div className="p-3 bg-gray-900 border-b border-gray-700 text-center sticky top-0 z-10">
+                                    <h3 className="text-lg font-bold text-white uppercase">{day.date.toLocaleDateString('es-ES', { weekday: 'long' })}</h3>
+                                    <span className="text-xs text-gray-400">{day.date.toLocaleDateString()}</span>
+                                </div>
+                                <div className="flex-grow overflow-y-auto p-2 space-y-4 custom-scrollbar bg-gray-800/50">
+                                    {Object.keys(MACHINE_NAMES).filter(k => k!=='cleaning').map(machineKey => {
+                                        const tasks = day.machines[machineKey];
+                                        const load = day.load[machineKey];
+                                        const loadPercent = Math.min((load / MAX_DAILY_WORK_HOURS) * 100, 100);
+                                        
+                                        return (
+                                            <div key={machineKey} className="bg-gray-900 rounded-lg border border-gray-700 overflow-hidden">
+                                                <div className="px-3 py-1 bg-gray-950 flex justify-between items-center border-b border-gray-800">
+                                                    <span className="text-xs font-bold text-gray-300 uppercase">{MACHINE_NAMES[machineKey]}</span>
+                                                    <span className={`text-[10px] font-mono ${load > MAX_DAILY_WORK_HOURS ? 'text-red-400' : 'text-green-400'}`}>{load.toFixed(1)}h</span>
+                                                </div>
+                                                <div className="h-1 w-full bg-gray-800"><div className={`h-full ${loadPercent > 90 ? 'bg-red-500' : 'bg-green-500'}`} style={{width: `${loadPercent}%`}}></div></div>
+                                                <div className="p-2 space-y-2 min-h-[50px]">
+                                                    {tasks.map((t, tIdx) => {
+                                                        const isLate = new Date(day.date) > new Date(t.order.deliveryDate);
+                                                        return (
+                                                            <div 
+                                                                key={tIdx} 
+                                                                draggable
+                                                                onDragStart={(e) => handleDragStart(e, t)}
+                                                                className={`p-2 rounded border text-xs relative cursor-grab active:cursor-grabbing hover:translate-y-[-2px] transition-transform shadow-sm
+                                                                    ${isLate ? 'bg-red-900/20 border-red-500/50' : t.isManual ? 'bg-blue-900/20 border-blue-500/50' : 'bg-gray-800 border-gray-600'}`}
+                                                            >
+                                                                <div className="flex justify-between font-bold text-gray-200">
+                                                                    <div className="flex items-center gap-1">
+                                                                        {t.isManual && <Pin className="w-3 h-3 text-blue-400"/>}
+                                                                        <div className="flex items-center gap-1">
+                                                                            <span>#{t.order.id}</span>
+                                                                            <button 
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    onEditNotes && onEditNotes(t.order);
+                                                                                }}
+                                                                                className="text-yellow-600 hover:text-yellow-400"
+                                                                                title="Editar notas"
+                                                                            >
+                                                                                <Edit2 className="w-3 h-3" />
+                                                                            </button>
+                                                                        </div>
+                                                                    </div>
+                                                                    <span>{t.estimatedMinutes}m</span>
+                                                                </div>
+                                                                <div className="text-gray-400 truncate my-1">{t.order.client}</div>
+                                                                {t.order.notes && (
+                                                                    <div className="mt-1 text-[10px] text-yellow-300 italic flex items-center gap-1">
+                                                                        <FileText className="w-3 h-3"/> 
+                                                                        <span className="truncate">{t.order.notes}</span>
+                                                                    </div>
+                                                                )}
+                                                                {isLate && (
+                                                                    <div className="mt-1 flex items-center gap-1 text-red-400 font-bold bg-red-900/30 p-1 rounded">
+                                                                        <AlertTriangle className="w-3 h-3"/> RETRASO
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })}
+                                                    {tasks.length === 0 && <div className="text-center text-[10px] text-gray-600 py-2 italic">Libre</div>}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            </div>
+        );
+      };
+
+      const Gantt = ({ state }) => {
+        const [pixelsPerHour, setPixelsPerHour] = useState(120); 
+        const containerRef = useRef(null);
+
+        const calculateSchedule = () => {
+            const now = new Date();
+            const schedule = [];
+            const machineEndTimes = { laser: now.getTime(), water: now.getTime(), bender: now.getTime(), mecanizado: now.getTime(), cleaning: now.getTime() };
+
+            Object.keys(MACHINE_NAMES).forEach(machineId => {
+                const machine = state.machines[machineId];
+                
+                // 1. Tarea Actual
+                if (machine.status === 'ocupada' && machine.currentTaskId) {
+                    if (machine.currentTaskId.startsWith('NESTING-')) {
+                       const estimatedDuration = 60 * 60 * 1000; 
+                       const elapsed = machine.timerSeconds * 1000;
+                       const remaining = Math.max(estimatedDuration - elapsed, 0);
+                       const start = now.getTime() - elapsed;
+                       const end = now.getTime() + remaining;
+                       machineEndTimes[machineId] = end;
+                       
+                       const progress = Math.min((elapsed / estimatedDuration) * 100, 100);
+                       schedule.push({ id: machine.currentTaskId, machine: machineId, name: 'Nesting en Curso', start, end, type: 'running', progress });
+                    } else if (machineId === 'cleaning') {
+                        // Limpieza en curso
+                        const start = now.getTime() - (machine.timerSeconds * 1000);
+                        const end = now.getTime() + (60 * 60 * 1000); // Proyección 1h
+                        machineEndTimes[machineId] = end;
+                        schedule.push({ id: 'CLEAN-' + Date.now(), machine: machineId, name: machine.maintenanceReason, ot: 'LIMPIEZA', start, end, type: 'running', progress: 50 });
+                    } else {
+                        const task = state.tasks.find(t => t.id === machine.currentTaskId);
+                        if (task) {
+                            const order = state.masterOrders[task.masterOrderId];
+                            const estimatedDuration = (task.estimatedTime || 60) * 60 * 1000;
+                            const elapsed = machine.timerSeconds * 1000;
+                            const remaining = Math.max(estimatedDuration - elapsed, 0);
+                            const start = now.getTime() - elapsed;
+                            const end = now.getTime() + remaining;
+                            machineEndTimes[machineId] = end;
+                            
+                            const progress = Math.min((elapsed / estimatedDuration) * 100, 100);
+                            schedule.push({ id: task.id, machine: machineId, name: order.client, product: order.product, ot: order.id, start, end, type: 'running', progress });
+                        }
+                    }
+                } else if (machine.status === 'mantenimiento') {
+                    // Si está en mantenimiento, proyectamos al menos 1 hora más
+                    const start = now.getTime() - (machine.timerSeconds * 1000);
+                    const end = now.getTime() + (60 * 60 * 1000); // Proyección de 1h mínimo
+                    machineEndTimes[machineId] = end;
+                    schedule.push({ id: 'MAINT-' + machineId, machine: machineId, name: `MANT (${machine.operator})`, start, end, type: 'maintenance' });
+                }
+
+                // 2. Tareas en Cola
+                const queue = state.queues[machineId] || [];
+                queue.forEach(itemId => {
+                    let duration = 60 * 60 * 1000; // default 1h
+                    let name = 'Desconocido';
+                    let product = '';
+                    let ot = '';
+                    let isNesting = false;
+
+                    if (itemId.startsWith('NEST-')) {
+                        isNesting = true;
+                        const nesting = state.nestings[itemId];
+                        if (nesting) {
+                            name = nesting.name;
+                            ot = 'GRUPO';
+                            duration = nesting.taskIds.reduce((acc, tid) => {
+                                const t = state.tasks.find(x => x.id === tid);
+                                return acc + ((t?.estimatedTime || 30) * 60 * 1000);
+                            }, 0);
+                        }
+                    } else {
+                        const task = state.tasks.find(t => t.id === itemId);
+                        if (task) {
+                            const order = state.masterOrders[task.masterOrderId];
+                            ot = order.id;
+                            name = order.client;
+                            product = order.product;
+                            if (task.estimatedTime) duration = task.estimatedTime * 60 * 1000;
+                        }
+                    }
+
+                    const start = machineEndTimes[machineId];
+                    const end = start + duration;
+                    machineEndTimes[machineId] = end;
+
+                    schedule.push({ id: itemId, machine: machineId, name, product, ot, start, end, type: isNesting ? 'nesting' : 'planned' });
+                });
+            });
+            return schedule;
+        };
+
+        const scheduleData = useMemo(() => calculateSchedule(), [state]);
+        
+        const now = new Date();
+        const minTime = now.getTime() - (2 * 60 * 60 * 1000); 
+        const maxTime = Math.max(minTime + (24 * 60 * 60 * 1000), ...scheduleData.map(s => s.end) + (2 * 60 * 60 * 1000));
+        
+        const pixelsPerMs = pixelsPerHour / 3600000;
+        const getPos = (time) => (time - minTime) * pixelsPerMs;
+        const getWidth = (start, end) => (end - start) * pixelsPerMs;
+
+        const timeMarks = [];
+        let t = new Date(minTime);
+        t.setMinutes(0,0,0);
+        while(t.getTime() <= maxTime) {
+            timeMarks.push(new Date(t));
+            t.setHours(t.getHours() + 1);
+        }
+
+        return (
+            <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-2xl p-6 animate-fade-in flex flex-col h-[85vh]">
+                <div className="flex justify-between items-center mb-6 flex-shrink-0">
+                    <h2 className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-300 flex items-center gap-3">
+                        <Activity className="w-6 h-6 text-blue-400"/> Cronograma de Producción (Gantt)
+                    </h2>
+                    <div className="flex items-center gap-6">
+                        <div className="flex items-center gap-2 bg-gray-900/50 p-1 rounded-lg border border-gray-700">
+                            <button onClick={() => setPixelsPerHour(Math.max(60, pixelsPerHour - 20))} className="p-2 rounded hover:bg-gray-700 text-gray-400 hover:text-white transition-colors" title="Alejar"><ZoomOut className="w-4 h-4"/></button>
+                            <span className="text-xs font-mono text-gray-500 w-12 text-center">Zoom</span>
+                            <button onClick={() => setPixelsPerHour(Math.min(400, pixelsPerHour + 20))} className="p-2 rounded hover:bg-gray-700 text-gray-400 hover:text-white transition-colors" title="Acercar"><ZoomIn className="w-4 h-4"/></button>
+                        </div>
+                        <div className="flex gap-4 text-xs font-bold bg-gray-900/50 px-4 py-2 rounded-lg border border-gray-700">
+                            <div className="flex items-center gap-2"><div className="w-3 h-3 bg-red-500 rounded-full shadow-[0_0_8px_rgba(239,68,68,0.6)] animate-pulse"></div> En Curso</div>
+                            <div className="flex items-center gap-2"><div className="w-3 h-3 bg-blue-600 rounded-full"></div> Planificado</div>
+                            <div className="flex items-center gap-2"><div className="w-3 h-3 bg-emerald-500 rounded-full"></div> Nesting</div>
+                            <div className="flex items-center gap-2"><div className="w-3 h-3 bg-orange-500 rounded-full"></div> Mantenimiento</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div className="gantt-container bg-gray-900 border border-gray-700 rounded-xl flex-grow overflow-auto shadow-inner relative" ref={containerRef}>
+                    <div className="flex h-14 border-b border-gray-700 gantt-header-sticky min-w-max bg-gray-800 shadow-md z-40">
+                        <div className="w-56 flex-shrink-0 border-r border-gray-700 p-4 font-black text-gray-400 text-xs uppercase tracking-wider bg-gray-800 z-50 sticky left-0 shadow-[4px_0_10px_rgba(0,0,0,0.3)]">MÁQUINA / RECURSO</div>
+                        <div className="relative h-full flex-grow bg-gray-800/95 backdrop-blur-sm">
+                            {timeMarks.map((tm, i) => (
+                                <div key={i} className="absolute h-full border-l border-gray-700/50 flex flex-col justify-end pb-2 pl-2" style={{left: `${getPos(tm.getTime())}px`}}>
+                                    <span className="text-[10px] font-mono text-gray-500 font-bold">{tm.getHours()}:00</span>
+                                </div>
+                            ))}
+                            <div className="absolute top-0 bottom-0 border-l-2 border-red-500 z-50" style={{left: `${getPos(now.getTime())}px`}}>
+                                <div className="absolute -top-0 -left-[5px] w-3 h-3 bg-red-500 rounded-full shadow-[0_0_10px_red]"></div>
+                                <div className="bg-red-600 text-white text-[9px] font-bold px-2 py-0.5 absolute top-4 -left-6 rounded shadow-lg transform -translate-x-1">AHORA</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="min-w-max relative pb-4">
+                        <div className="absolute top-0 bottom-0 border-l border-red-500/30 z-0 pointer-events-none dashed" style={{left: `${getPos(now.getTime()) + 224}px`}}></div>
+
+                        {Object.keys(MACHINE_NAMES).map((machineId, index) => (
+                            <div key={machineId} className={`flex h-28 border-b border-gray-800 ${index % 2 === 0 ? 'bg-gray-900' : 'bg-[#1a202c]'} group transition-colors relative`}>
+                                <div className="w-56 flex-shrink-0 gantt-col-sticky flex flex-col justify-center p-4 border-r border-gray-700 z-30 shadow-[4px_0_10px_rgba(0,0,0,0.2)] bg-[#1f2937]">
+                                    <span className="font-bold text-sm text-white flex items-center gap-2">
+                                        <div className="w-2 h-8 rounded-full" style={{backgroundColor: MACHINE_COLORS[machineId]}}></div>
+                                        {MACHINE_NAMES[machineId]}
+                                    </span>
+                                </div>
+                                
+                                <div className="relative flex-grow h-full">
+                                    {timeMarks.map((tm, i) => (
+                                        <div key={i} className="absolute h-full border-l border-gray-800/50" style={{left: `${getPos(tm.getTime())}px`}}></div>
+                                    ))}
+
+                                    {scheduleData.filter(s => s.machine === machineId).map((item, idx) => {
+                                        const left = getPos(item.start);
+                                        const width = Math.max(getWidth(item.start, item.end), 4);
+                                        const isTiny = width < 50;
+                                        
+                                        let bgGradient = 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)'; 
+                                        let border = '1px solid #3b82f6';
+                                        let shadow = 'shadow-md';
+                                        
+                                        if (item.type === 'running') {
+                                            bgGradient = 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)'; 
+                                            border = '1px solid #f87171';
+                                            shadow = 'shadow-[0_0_15px_rgba(239,68,68,0.4)]';
+                                        } else if (item.type === 'nesting') {
+                                            bgGradient = 'linear-gradient(135deg, #10b981 0%, #047857 100%)'; 
+                                            border = '1px solid #34d399';
+                                        } else if (item.type === 'maintenance') {
+                                            bgGradient = 'repeating-linear-gradient(45deg, #f97316, #f97316 10px, #ea580c 10px, #ea580c 20px)'; 
+                                            border = '1px solid #f97316';
+                                        }
+
+                                        return (
+                                            <div 
+                                                key={idx}
+                                                className={`gantt-task-bar absolute top-5 h-16 rounded-lg ${shadow} cursor-pointer overflow-hidden flex flex-col justify-center px-3 group/task z-10`}
+                                                style={{left: `${left}px`, width: `${width}px`, background: bgGradient, border: border}}
+                                            >
+                                                <div className="hidden group-hover/task:block absolute bottom-full left-0 mb-2 w-64 bg-gray-900 border border-gray-600 rounded-xl p-3 shadow-2xl z-50 text-left">
+                                                    <div className="flex justify-between items-start mb-2 pb-2 border-b border-gray-700">
+                                                        <span className="font-bold text-white text-sm">{item.ot}</span>
+                                                        <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${item.type === 'running' ? 'bg-red-500' : item.type === 'maintenance' ? 'bg-orange-500' : 'bg-blue-600'}`}>{item.type === 'running' ? 'EN CURSO' : item.type === 'maintenance' ? 'MANTENIMIENTO' : 'PLANIFICADO'}</span>
+                                                    </div>
+                                                    <div className="text-xs text-gray-300 space-y-1">
+                                                        <p><strong className="text-gray-500">Cliente:</strong> {item.name}</p>
+                                                        {item.product && <p><strong className="text-gray-500">Producto:</strong> {item.product}</p>}
+                                                        <div className="flex justify-between pt-2">
+                                                            <span>{new Date(item.start).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                                                            <span className="text-gray-500">➜</span>
+                                                            <span>{new Date(item.end).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {item.type === 'running' && (
+                                                    <div className="absolute top-0 left-0 bottom-0 bg-white/20" style={{width: `${item.progress}%`}}></div>
+                                                )}
+
+                                                {!isTiny && (
+                                                    <div className="relative z-10 pointer-events-none">
+                                                        <div className="text-[11px] font-black text-white truncate drop-shadow-md">{item.ot || 'MANTENIMIENTO'}</div>
+                                                        <div className="text-[10px] text-white/90 truncate font-medium">{item.name}</div>
+                                                        {width > 100 && item.product && <div className="text-[9px] text-white/70 truncate mt-0.5">{item.product}</div>}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            </div>
+        );
+      };
+
+      const KPIDashboard = ({ completedTasksLog, users }) => {
+        const [dateRange, setDateRange] = useState({ start: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0], end: new Date().toISOString().split('T')[0] });
+
+        const kpiData = useMemo(() => {
+            const start = new Date(dateRange.start);
+            const end = new Date(dateRange.end);
+            end.setHours(23, 59, 59);
+
+            const filtered = completedTasksLog.filter(t => {
+                if (!t.completedAt) return false;
+                const d = new Date(t.completedAt);
+                return d >= start && d <= end;
+            });
+
+            // Financial Metrics
+            let totalRevenueTheoretical = 0; // Hours estimated * rate
+            let totalActualCost = 0; // Real hours * rate (including extra time)
+            let totalMaintenanceCost = 0; // Maint/Clean * rate
+            let totalOpportunityCost = 0; // Cost of downtime (what we could have produced)
+
+            // Machine Performance
+            const machinePerf = {};
+            Object.keys(MACHINE_NAMES).forEach(m => {
+                if (m !== 'cleaning') {
+                    machinePerf[m] = { 
+                        name: MACHINE_NAMES[m], 
+                        estMin: 0, 
+                        realMin: 0, 
+                        maintMin: 0, 
+                        tasks: 0,
+                        revenue: 0,
+                        cost: 0 
+                    };
+                }
+            });
+
+            filtered.forEach(t => {
+                const durationHours = (t.timeSpentSeconds || 0) / 3600;
+                
+                // Mantenimiento y Limpieza
+                if (t.masterOrderId === 'MANTENIMIENTO' || t.masterOrderId === 'LIMPIEZA') {
+                    const cost = durationHours * 30; // 30 EUR/h flat rate for downtime
+                    totalMaintenanceCost += cost;
+                    // Add to machine stats if applicable (cleaning is separate machine key)
+                    if (machinePerf[t.machine]) {
+                        machinePerf[t.machine].maintMin += (t.timeSpentSeconds || 0) / 60;
+                        machinePerf[t.machine].cost += cost;
+                    }
+                    return;
+                }
+
+                // Producción Normal
+                if (t.estimatedTime && t.estimatedTime > 0) {
+                    const estHours = t.estimatedTime / 60;
+                    const rate = MACHINE_COSTS[t.machine] || 0;
+                    
+                    const revenue = estHours * rate;
+                    const cost = durationHours * rate;
+
+                    totalRevenueTheoretical += revenue;
+                    totalActualCost += cost;
+
+                    if (machinePerf[t.machine]) {
+                        machinePerf[t.machine].estMin += t.estimatedTime;
+                        machinePerf[t.machine].realMin += (t.timeSpentSeconds || 0) / 60;
+                        machinePerf[t.machine].tasks += 1;
+                        machinePerf[t.machine].revenue += revenue;
+                        machinePerf[t.machine].cost += cost;
+                    }
+                }
+            });
+
+            const netMargin = totalRevenueTheoretical - totalActualCost - totalMaintenanceCost;
+            const marginPercent = totalRevenueTheoretical > 0 ? (netMargin / totalRevenueTheoretical) * 100 : 0;
+
+            // Prepare Data for Charts
+            const machineTable = Object.values(machinePerf).map(m => {
+                const performance = m.realMin > 0 ? (m.estMin / m.realMin) * 100 : 0;
+                const availability = (m.realMin + m.maintMin) > 0 ? (m.realMin / (m.realMin + m.maintMin)) * 100 : 100;
+                // OEE Light = Availability * Performance (Quality assumed 100% for now)
+                const oee = (availability * performance) / 100;
+                
+                return { ...m, performance, availability, oee };
+            });
+
+            const financialChart = [
+                { name: 'Ingresos Teóricos', value: totalRevenueTheoretical, fill: '#3b82f6' },
+                { name: 'Coste Real Prod.', value: totalActualCost, fill: '#eab308' },
+                { name: 'Coste No Calidad', value: totalMaintenanceCost, fill: '#ef4444' },
+                { name: 'Margen Neto', value: netMargin, fill: netMargin >= 0 ? '#22c55e' : '#dc2626' }
+            ];
+
+            return {
+                financial: { revenue: totalRevenueTheoretical, cost: totalActualCost, maint: totalMaintenanceCost, margin: netMargin, marginPercent },
+                machineTable,
+                financialChart
+            };
+        }, [completedTasksLog, dateRange, users]);
+
+        return (
+            <div className="space-y-6 animate-fade-in pb-10">
+                <div className="flex justify-between items-center mb-6">
+                    <h2 className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 to-orange-500 flex items-center gap-3">
+                        <TrendingUp className="w-6 h-6 text-yellow-400"/> Cuadro de Mando Integral (KPIs)
+                    </h2>
+                    <div className="flex gap-4 bg-gray-800 p-2 rounded-lg border border-gray-700">
+                        <input type="date" value={dateRange.start} onChange={e => setDateRange({...dateRange, start: e.target.value})} className="bg-gray-900 text-white rounded p-1 text-sm border border-gray-600" />
+                        <span className="text-gray-500 self-center">➔</span>
+                        <input type="date" value={dateRange.end} onChange={e => setDateRange({...dateRange, end: e.target.value})} className="bg-gray-900 text-white rounded p-1 text-sm border border-gray-600" />
+                    </div>
+                </div>
+
+                {/* --- Executive Summary Cards (P&L Style) --- */}
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                    <div className="p-6 rounded-xl border border-gray-700 bg-gray-800 shadow-lg relative overflow-hidden group">
+                        <div className="absolute right-0 top-0 p-4 opacity-5 group-hover:opacity-10 transition-opacity"><DollarSign size={80} /></div>
+                        <h3 className="text-gray-400 text-xs uppercase font-bold tracking-widest mb-2">Ingresos Teóricos</h3>
+                        <div className="text-3xl font-black text-blue-400">{kpiData.financial.revenue.toLocaleString('es-ES', {style:'currency', currency:'EUR', maximumFractionDigits:0})}</div>
+                        <p className="text-[10px] text-gray-500 mt-2">Valor de horas estimadas vendidas</p>
+                    </div>
+
+                    <div className="p-6 rounded-xl border border-gray-700 bg-gray-800 shadow-lg relative overflow-hidden group">
+                        <h3 className="text-gray-400 text-xs uppercase font-bold tracking-widest mb-2">Coste Real Producción</h3>
+                        <div className="text-3xl font-black text-yellow-400">{kpiData.financial.cost.toLocaleString('es-ES', {style:'currency', currency:'EUR', maximumFractionDigits:0})}</div>
+                        <p className="text-[10px] text-gray-500 mt-2">Coste directo de horas operario/máquina</p>
+                    </div>
+
+                    <div className="p-6 rounded-xl border border-red-900/30 bg-red-900/10 shadow-lg relative overflow-hidden group">
+                        <h3 className="text-red-400 text-xs uppercase font-bold tracking-widest mb-2">Coste de No Calidad</h3>
+                        <div className="text-3xl font-black text-red-500">{kpiData.financial.maint.toLocaleString('es-ES', {style:'currency', currency:'EUR', maximumFractionDigits:0})}</div>
+                        <p className="text-[10px] text-red-300 mt-2">Pérdidas por Averías y Limpiezas</p>
+                    </div>
+
+                    <div className={`p-6 rounded-xl border shadow-lg relative overflow-hidden group ${kpiData.financial.margin >= 0 ? 'bg-green-900/20 border-green-500/50' : 'bg-red-900/20 border-red-500/50'}`}>
+                        <h3 className={`text-xs uppercase font-bold tracking-widest mb-2 ${kpiData.financial.margin >= 0 ? 'text-green-400' : 'text-red-400'}`}>Margen Operativo</h3>
+                        <div className={`text-3xl font-black ${kpiData.financial.margin >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                            {kpiData.financial.margin.toLocaleString('es-ES', {style:'currency', currency:'EUR', maximumFractionDigits:0})}
+                        </div>
+                        <p className={`text-sm font-bold mt-1 ${kpiData.financial.margin >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                            {kpiData.financial.marginPercent.toFixed(1)}% ROI
+                        </p>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
+                    {/* --- Financial Waterfall Chart --- */}
+                    <div className="lg:col-span-1 bg-gray-800 p-6 rounded-xl border border-gray-700 shadow-lg h-96 flex flex-col">
+                        <h3 className="text-white font-bold mb-4 flex items-center gap-2 text-sm uppercase tracking-wide"><BarChart2 className="w-4 h-4 text-blue-400"/> Análisis de Rentabilidad</h3>
+                        <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={kpiData.financialChart} margin={{top: 20, right: 30, left: 0, bottom: 5}}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} />
+                                <XAxis dataKey="name" stroke="#9ca3af" tick={{fontSize: 10}} interval={0} angle={-15} textAnchor="end" />
+                                <YAxis stroke="#9ca3af" />
+                                <Tooltip cursor={{fill: '#374151', opacity: 0.2}} contentStyle={{backgroundColor:'#1f2937', borderColor: '#374151', color:'#f3f4f6'}} formatter={(value) => value.toLocaleString('es-ES', {style:'currency', currency:'EUR'})} />
+                                <Bar dataKey="value" radius={[4, 4, 0, 0]}>
+                                    {kpiData.financialChart.map((entry, index) => (
+                                        <Cell key={`cell-${index}`} fill={entry.fill} />
+                                    ))}
+                                </Bar>
+                            </BarChart>
+                        </ResponsiveContainer>
+                    </div>
+
+                    {/* --- Machine OEE Table --- */}
+                    <div className="lg:col-span-2 bg-gray-800 rounded-xl border border-gray-700 shadow-lg overflow-hidden flex flex-col h-96">
+                        <div className="p-4 bg-gray-900 border-b border-gray-700">
+                            <h3 className="text-white font-bold flex items-center gap-2 text-sm uppercase tracking-wide"><Activity className="w-4 h-4 text-purple-400"/> Eficiencia General de Equipos (OEE)</h3>
+                        </div>
+                        <div className="overflow-auto flex-grow">
+                            <table className="w-full text-left text-xs">
+                                <thead className="bg-gray-900/50 text-gray-400 uppercase font-bold sticky top-0">
+                                    <tr>
+                                        <th className="p-3">Máquina</th>
+                                        <th className="p-3 text-center">Tareas</th>
+                                        <th className="p-3 text-right">Tiempo Prod.</th>
+                                        <th className="p-3 text-right text-red-400">Tiempo Parada (MTTR)</th>
+                                        <th className="p-3 text-center">Disponibilidad</th>
+                                        <th className="p-3 text-center">Rendimiento (Velocidad)</th>
+                                        <th className="p-3 text-center">OEE Global</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-700">
+                                    {kpiData.machineTable.map((m, idx) => (
+                                        <tr key={idx} className="hover:bg-gray-700/30">
+                                            <td className="p-3 font-bold text-white">{m.name}</td>
+                                            <td className="p-3 text-center text-gray-400">{m.tasks}</td>
+                                            <td className="p-3 text-right text-blue-300 font-mono">{(m.realMin/60).toFixed(1)}h</td>
+                                            <td className="p-3 text-right text-red-400 font-mono">{(m.maintMin).toFixed(0)} min</td>
+                                            <td className="p-3">
+                                                <div className="w-full bg-gray-700 rounded-full h-1.5 mb-1"><div className="bg-blue-500 h-1.5 rounded-full" style={{width: `${m.availability}%`}}></div></div>
+                                                <div className="text-center text-[10px] text-blue-400">{m.availability.toFixed(1)}%</div>
+                                            </td>
+                                            <td className="p-3">
+                                                <div className="w-full bg-gray-700 rounded-full h-1.5 mb-1"><div className={`h-1.5 rounded-full ${m.performance >= 100 ? 'bg-green-500' : 'bg-yellow-500'}`} style={{width: `${Math.min(m.performance, 100)}%`}}></div></div>
+                                                <div className={`text-center text-[10px] ${m.performance >= 100 ? 'text-green-400' : 'text-yellow-400'}`}>{m.performance.toFixed(1)}%</div>
+                                            </td>
+                                            <td className="p-3 text-center">
+                                                <span className={`px-2 py-1 rounded text-xs font-black ${m.oee > 85 ? 'bg-green-900 text-green-400' : m.oee > 65 ? 'bg-yellow-900 text-yellow-400' : 'bg-red-900 text-red-400'}`}>
+                                                    {m.oee.toFixed(1)}%
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        );
+      };
+
+      const History = ({ state, onDeleteTask, onClearHistory }) => {
+        const [expandedOrders, setExpandedOrders] = useState([]);
+        const groupedHistory = {};
+        
+        const tasksLog = state.completedTasksLog || [];
+        tasksLog.forEach(task => {
+            if (!groupedHistory[task.masterOrderId]) {
+                groupedHistory[task.masterOrderId] = { order: state.masterOrders[task.masterOrderId], tasks: [] };
+            }
+            groupedHistory[task.masterOrderId].tasks.push(task);
+        });
+        
+        const toggleExpand = (orderId) => setExpandedOrders(prev => prev.includes(orderId) ? prev.filter(id => id !== orderId) : [...prev, orderId]);
+        const sortedOrderIds = Object.keys(groupedHistory).sort((a, b) => {
+            const dateA = new Date(groupedHistory[a].tasks[0].completedAt || '').getTime();
+            const dateB = new Date(groupedHistory[b].tasks[0].completedAt || '').getTime();
+            return dateB - dateA;
+        });
+
+        if (sortedOrderIds.length === 0) return <div className="text-center text-gray-500 mt-20 text-xl">No hay historial disponible.</div>;
+
+        return (
+            <div className="max-w-5xl mx-auto animate-fade-in space-y-4">
+            <div className="flex justify-between items-center mb-6 no-print">
+                <h2 className="text-2xl font-light text-white">Historial de Producción</h2>
+                <div className="flex gap-2">
+                {onClearHistory && (
+                    <button onClick={onClearHistory} className="border border-red-500 text-red-500 px-4 py-2 rounded hover:bg-red-600 hover:text-white transition-colors font-bold text-sm flex items-center gap-2">
+                        <Trash2 className="w-4 h-4" /> BORRAR TODO
+                    </button>
+                )}
+                <button onClick={() => window.print()} className="border border-white text-white px-4 py-2 rounded hover:bg-white hover:text-gray-900 transition-colors font-bold text-sm flex items-center gap-2">
+                    <Printer className="w-4 h-4" /> IMPRIMIR
+                </button>
+                </div>
+            </div>
+            {sortedOrderIds.map(orderId => {
+                const group = groupedHistory[orderId];
+                const isExpanded = expandedOrders.includes(orderId);
+                const totalTime = group.tasks.reduce((acc, t) => acc + (t.timeSpentSeconds || 0), 0);
+                const orderLabel = group.order ? `${group.order.client} / ${group.order.product}` : (orderId === 'MANTENIMIENTO' ? 'Registro de Averías y Mantenimiento' : orderId === 'LIMPIEZA' ? 'Registro de Limpieza y Tareas' : 'Pedido Eliminado');
+                
+                let cardClass = 'bg-gray-800 border-gray-700';
+                let textClass = 'text-green-500';
+                if (orderId === 'MANTENIMIENTO') { cardClass = 'bg-orange-900/20 border-orange-500'; textClass = 'text-orange-500'; }
+                if (orderId === 'LIMPIEZA') { cardClass = 'bg-cyan-900/20 border-cyan-500'; textClass = 'text-cyan-400'; }
+
+                return (
+                <div key={orderId} className={`border rounded-lg overflow-hidden shadow card ${cardClass}`}>
+                    <div className="p-4 flex flex-wrap justify-between items-center cursor-pointer hover:bg-gray-700/50" onClick={() => toggleExpand(orderId)}>
+                    <div className="font-bold text-white text-lg flex items-center gap-2">
+                        <span className={textClass}>#{orderId}</span>
+                        <span className="text-gray-300 font-normal hidden sm:inline">- {orderLabel}</span>
+                    </div>
+                    <div className="flex items-center gap-4">
+                        <div className="text-sm text-gray-400">Total: {formatDuration(totalTime)}</div>
+                        {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
+                    </div>
+                    </div>
+                    {isExpanded && (
+                    <div className="bg-gray-900/50 border-t border-gray-700 p-4">
+                        <table className="w-full text-left text-sm text-gray-300">
+                        <thead><tr className="border-b border-gray-700"><th className="pb-2">Proceso</th><th className="pb-2">Operario</th><th className="pb-2">Descripción</th><th className="pb-2">Tiempo</th><th className="pb-2">Finalizado</th><th className="pb-2 no-print"></th></tr></thead>
+                        <tbody>
+                            {group.tasks.map(task => (
+                            <tr key={task.id}>
+                                <td className="py-2">{MACHINE_NAMES[task.machine]}</td>
+                                <td className="py-2">{task.completedBy}</td>
+                                <td className="py-2 italic text-gray-400">{task.maintenanceReason || '-'}</td>
+                                <td className="py-2 font-mono">{formatDuration(task.timeSpentSeconds || 0)}</td>
+                                <td className="py-2">{new Date(task.completedAt || '').toLocaleString()}</td>
+                                <td className="py-2 no-print">
+                                    <button onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }} className="text-red-500 hover:text-white px-2 rounded hover:bg-red-600 transition-colors" title="Eliminar registro">
+                                        <Trash2 className="w-4 h-4" />
+                                    </button>
+                                </td>
+                            </tr>
+                            ))}
+                        </tbody>
+                        </table>
+                    </div>
+                    )}
+                </div>
+                );
+            })}
+            </div>
+        );
+      };
+
+      const Operators = ({ state, onAddOperator, onDeleteOperator, onAddUser, onDeleteUser }) => {
+        const [name, setName] = useState('');
+        const [newUserName, setNewUserName] = useState('');
+        const [newUserPass, setNewUserPass] = useState('');
+        const [newUserRole, setNewUserRole] = useState('operator');
+        const [newUserRealName, setNewUserRealName] = useState('');
+
+        return (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 animate-fade-in max-w-6xl mx-auto">
+                <div className="space-y-6">
+                    <div className="bg-gray-800 rounded-xl p-6 border border-gray-700 shadow-lg">
+                        <h2 className="text-xl font-bold mb-4 text-white flex items-center gap-2"><UserPlus className="w-5 h-5"/> Operarios (Taller)</h2>
+                        <div className="flex gap-2 mb-4">
+                            <input type="text" className="flex-grow bg-gray-900 border border-gray-700 rounded p-2 text-white" value={name} onChange={e => setName(e.target.value)} placeholder="Nombre" />
+                            <button onClick={() => { if(name) { onAddOperator(name); setName(''); } }} className="bg-green-600 px-4 rounded text-white font-bold">Añadir</button>
+                        </div>
+                        <ul className="space-y-2">
+                            {state.users.map((u, i) => (
+                                <li key={i} className="flex justify-between bg-gray-900 p-3 rounded border border-gray-700 text-white font-bold">
+                                    {u} <button onClick={() => onDeleteOperator(i)} className="text-red-500"><Trash className="w-4 h-4"/></button>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </div>
+                <div className="space-y-6">
+                    <div className="bg-gray-800 rounded-xl p-6 border border-gray-700 shadow-lg">
+                        <h2 className="text-xl font-bold mb-4 text-white flex items-center gap-2"><Lock className="w-5 h-5"/> Usuarios del Sistema (Login)</h2>
+                        <div className="space-y-2 mb-4">
+                            <input type="text" placeholder="Usuario (Login)" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={newUserName} onChange={e => setNewUserName(e.target.value)} />
+                            <input type="password" placeholder="Contraseña" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={newUserPass} onChange={e => setNewUserPass(e.target.value)} />
+                            <input type="text" placeholder="Nombre Real" className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={newUserRealName} onChange={e => setNewUserRealName(e.target.value)} />
+                            <select className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white" value={newUserRole} onChange={e => setNewUserRole(e.target.value)}>
+                                <option value="operator">Operador (Solo Dashboard)</option>
+                                <option value="planner">Planificador (Dash + Planning)</option>
+                                <option value="admin">Administrador (Total)</option>
+                            </select>
+                            <button onClick={() => { if(newUserName && newUserPass) { onAddUser({ username: newUserName, password: newUserPass, role: newUserRole, name: newUserRealName || newUserName }); setNewUserName(''); setNewUserPass(''); setNewUserRealName(''); } }} className="w-full bg-blue-600 py-2 rounded text-white font-bold">Crear Usuario</button>
+                        </div>
+                        <ul className="space-y-2">
+                            {(state.authUsers || []).map((u, i) => (
+                                <li key={i} className="flex justify-between bg-gray-900 p-3 rounded border border-gray-700 text-white">
+                                    <div><span className="font-bold">{u.username}</span> <span className="text-xs text-gray-400">({u.role})</span></div>
+                                    <button onClick={() => onDeleteUser(i)} className="text-red-500"><Trash className="w-4 h-4"/></button>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        );
+      };
+
+      const Reports = ({ users, completedTasksLog }) => {
+        const [startDate, setStartDate] = useState(() => { const d = new Date(); d.setMonth(d.getMonth() - 1); return d.toISOString().split('T')[0]; });
+        const [endDate, setEndDate] = useState(() => new Date().toISOString().split('T')[0]);
+        const [operatorFilter, setOperatorFilter] = useState('');
+
+        const { operatorStats, timelineData, machineDistribution, pieMachineData, pieOperatorData, totals, topPerformer, radarData, globalEfficiency, maintenanceStats } = useMemo(() => {
+            const start = new Date(startDate);
+            const end = new Date(endDate);
+            end.setHours(23, 59, 59, 999);
+            
+            const filteredTasks = completedTasksLog.filter(t => { 
+                if (!t.completedAt) return false; 
+                const d = new Date(t.completedAt); 
+                return !isNaN(d.getTime()) && d >= start && d <= end && (operatorFilter === '' || t.completedBy === operatorFilter); 
+            });
+
+            const stats = {};
+            users.forEach(u => stats[u] = { name: u, tasks: 0, timeSeconds: 0, machines: {} });
+            const timelineMap = {};
+            const globalMachineSeconds = { laser: 0, water: 0, bender: 0, mecanizado: 0, cleaning: 0 };
+            const maintLog = [];
+
+            filteredTasks.forEach(t => {
+                if (t.masterOrderId === 'MANTENIMIENTO' || t.masterOrderId === 'LIMPIEZA') {
+                    maintLog.push(t);
+                }
+
+                const opName = t.completedBy || 'Desconocido';
+                if (!stats[opName]) stats[opName] = { name: opName, tasks: 0, timeSeconds: 0, machines: {} };
+                
+                const seconds = t.timeSpentSeconds || 0;
+                const hours = seconds / 3600;
+
+                stats[opName].tasks += 1;
+                stats[opName].timeSeconds += seconds;
+                if (!stats[opName].machines[t.machine]) stats[opName].machines[t.machine] = 0;
+                stats[opName].machines[t.machine] += 1;
+
+                const dayKey = new Date(t.completedAt).toLocaleDateString();
+                if (!timelineMap[dayKey]) timelineMap[dayKey] = { date: dayKey, tasks: 0, hours: 0 };
+                timelineMap[dayKey].tasks += 1;
+                timelineMap[dayKey].hours += hours;
+
+                if (globalMachineSeconds[t.machine] !== undefined) {
+                    globalMachineSeconds[t.machine] += seconds;
+                }
+            });
+
+            let bestOp = { name: '', score: 0, efficiency: 0 };
+            let totalGlobalTime = 0;
+            
+            const processedStats = Object.values(stats).map(stat => {
+                const opTasks = filteredTasks.filter(t => t.completedBy === stat.name);
+                const uniqueDays = new Set(opTasks.map(t => t.completedAt ? new Date(t.completedAt).toDateString() : '')).size || 1;
+                const efficiency = uniqueDays > 0 ? (stat.timeSeconds / (uniqueDays * JORNADA_LABORAL_SEGUNDOS)) * 100 : 0;
+                const timeHours = parseFloat((stat.timeSeconds / 3600).toFixed(1));
+                
+                totalGlobalTime += stat.timeSeconds;
+
+                const score = (stat.tasks * 10) + (efficiency * 2);
+                if (score > bestOp.score) bestOp = { name: stat.name, score, efficiency };
+
+                return { 
+                    ...stat, 
+                    efficiency: Math.min(efficiency, 100),
+                    rawEfficiency: efficiency,
+                    timeHours, 
+                    productivity: timeHours > 0 ? parseFloat((stat.tasks / timeHours).toFixed(2)) : 0,
+                    uniqueDays
+                };
+            }).filter(s => s.tasks > 0 || operatorFilter === '');
+
+            const radarStats = Object.keys(MACHINE_NAMES).map(mKey => {
+                const count = filteredTasks.filter(t => t.machine === mKey).length;
+                const maxCount = Math.max(...Object.keys(MACHINE_NAMES).map(k => filteredTasks.filter(t => t.machine === k).length), 1);
+                return { subject: MACHINE_NAMES[mKey], A: count, fullMark: maxCount };
+            });
+
+            const distributionData = processedStats.map(stat => {
+                const item = { name: stat.name, total: stat.tasks };
+                Object.keys(MACHINE_NAMES).forEach(mKey => { item[mKey] = stat.machines[mKey] || 0; });
+                return item;
+            });
+
+            const timelineArray = Object.values(timelineMap).sort((a,b) => {
+                const [dayA, monthA, yearA] = a.date.split('/').map(Number);
+                const [dayB, monthB, yearB] = b.date.split('/').map(Number);
+                return new Date(yearA, monthA -1, dayA).getTime() - new Date(yearB, monthB -1, dayB).getTime();
+            });
+
+            const pieMachineArray = Object.entries(globalMachineSeconds)
+                .filter(([_, secs]) => secs > 0)
+                .map(([key, secs]) => ({
+                    name: MACHINE_NAMES[key] || key,
+                    value: parseFloat((secs / 3600).toFixed(1)),
+                    key: key
+                }));
+
+            const pieOperatorArray = processedStats.map(s => ({ name: s.name, value: s.timeHours })).filter(i => i.value > 0);
+
+            const totalTasks = filteredTasks.length;
+            const totalHours = totalGlobalTime / 3600;
+            const avgProductivity = totalHours > 0 ? totalTasks / totalHours : 0;
+            const totalActiveDays = new Set(filteredTasks.map(t => new Date(t.completedAt).toDateString())).size;
+
+            let calculatedGlobalEff = 0;
+            if (processedStats.length > 0) {
+                const sumEff = processedStats.reduce((acc, curr) => acc + curr.rawEfficiency, 0);
+                calculatedGlobalEff = sumEff / processedStats.length;
+            }
+
+            return { 
+                operatorStats: processedStats, 
+                timelineData: timelineArray, 
+                machineDistribution: distributionData,
+                pieMachineData: pieMachineArray,
+                pieOperatorData: pieOperatorArray,
+                totals: { totalTasks, totalHours, avgProductivity, totalActiveDays },
+                topPerformer: bestOp,
+                radarData: radarStats,
+                globalEfficiency: calculatedGlobalEff,
+                maintenanceStats: maintLog
+            };
+        }, [completedTasksLog, users, startDate, endDate, operatorFilter]);
+
+        const hasData = operatorStats.length > 0;
+        const gaugeVal = Math.min(globalEfficiency, 100);
+        const gaugeData = [
+            { name: 'Eficiencia', value: gaugeVal, fill: gaugeVal > 85 ? '#22c55e' : gaugeVal > 60 ? '#eab308' : '#ef4444' },
+            { name: 'Restante', value: 100 - gaugeVal, fill: '#374151' }
+        ];
+
+        const CustomPieTooltip = ({ active, payload }) => {
+            if (active && payload && payload.length) {
+                return (
+                    <div className="bg-gray-800 p-2 border border-gray-700 rounded shadow-lg">
+                    <p className="text-white font-bold">{payload[0].name}</p>
+                    <p className="text-gray-300">{payload[0].value} Horas</p>
+                    </div>
+                );
+            }
+            return null;
+        };
+
+        const handleExportExcel = () => {
+            const wb = XLSX.utils.book_new();
+            
+            // Sheet 1: Resumen
+            const summaryData = [
+                ["Métrica", "Valor"],
+                ["Total Tareas", totals.totalTasks],
+                ["Horas Totales", totals.totalHours.toFixed(2)],
+                ["Productividad Media", totals.avgProductivity.toFixed(2)],
+                ["Eficiencia Global", globalEfficiency.toFixed(2) + "%"]
+            ];
+            const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
+            XLSX.utils.book_append_sheet(wb, wsSummary, "Resumen");
+
+            // Sheet 2: Operarios
+            const opData = operatorStats.map(s => ({
+                Operario: s.name,
+                Tareas: s.tasks,
+                Horas: s.timeHours,
+                Eficiencia: s.efficiency.toFixed(2) + "%",
+                Productividad: s.productivity
+            }));
+            const wsOps = XLSX.utils.json_to_sheet(opData);
+            XLSX.utils.book_append_sheet(wb, wsOps, "Operarios");
+
+            // Sheet 3: Mantenimiento
+            const maintData = maintenanceStats.map(m => ({
+                Tipo: m.masterOrderId,
+                Maquina: MACHINE_NAMES[m.machine],
+                Operario: m.completedBy,
+                Motivo: m.maintenanceReason,
+                Duracion_Segundos: m.timeSpentSeconds,
+                Fecha: new Date(m.completedAt).toLocaleString()
+            }));
+            const wsMaint = XLSX.utils.json_to_sheet(maintData);
+            XLSX.utils.book_append_sheet(wb, wsMaint, "Mantenimiento");
+
+            XLSX.writeFile(wb, `Reporte_Produccion_${new Date().toISOString().slice(0,10)}.xlsx`);
+        };
+
+        return (
+            <div className="space-y-6 animate-fade-in pb-10">
+                <div className="bg-gray-800 p-6 rounded-xl border border-gray-700 flex flex-wrap gap-6 items-end no-print shadow-lg">
+                    <div><label className="block text-gray-400 text-sm mb-1 font-bold">Fecha Inicio</label><input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-gray-900 border border-gray-700 text-white rounded p-2" /></div>
+                    <div><label className="block text-gray-400 text-sm mb-1 font-bold">Fecha Fin</label><input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-gray-900 border border-gray-700 text-white rounded p-2" /></div>
+                    <div className="flex-grow"><label className="block text-gray-400 text-sm mb-1 font-bold">Filtrar Operario</label><select value={operatorFilter} onChange={e => setOperatorFilter(e.target.value)} className="w-full bg-gray-900 border border-gray-700 text-white rounded p-2"><option value="">-- Visión Global --</option>{users.map(u => <option key={u} value={u}>{u}</option>)}</select></div>
+                    <button onClick={handleExportExcel} className="bg-green-600 hover:bg-green-500 text-white font-bold py-2 px-6 rounded flex items-center gap-2"><Download className="w-4 h-4"/> EXCEL</button>
+                    <button onClick={() => window.print()} className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-6 rounded flex items-center gap-2"><Printer className="w-4 h-4"/> IMPRIMIR</button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 no-break">
+                    <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg"><p className="text-gray-400 text-xs uppercase font-bold tracking-wider mb-1">Total Tareas</p><p className="text-4xl font-black text-blue-400">{totals.totalTasks}</p></div>
+                    <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg"><p className="text-gray-400 text-xs uppercase font-bold tracking-wider mb-1">Horas Totales</p><p className="text-4xl font-black text-green-400">{totals.totalHours.toFixed(1)}h</p></div>
+                    <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg"><p className="text-gray-400 text-xs uppercase font-bold tracking-wider mb-1">Prod. Media</p><p className="text-4xl font-black text-yellow-400">{totals.avgProductivity.toFixed(1)}/h</p></div>
+                    <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg"><p className="text-gray-400 text-xs uppercase font-bold tracking-wider mb-1">Días Activos</p><p className="text-4xl font-black text-purple-400">{totals.totalActiveDays}</p></div>
+                </div>
+
+                {hasData ? (
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 no-break">
+                        <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg card flex flex-col items-center justify-center relative">
+                            <h3 className="absolute top-5 left-5 text-gray-200 font-bold flex items-center gap-2"><Gauge className="w-5 h-5 text-green-400" /> Eficiencia</h3>
+                            <div className="h-[250px] w-full flex items-center justify-center mt-6">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <PieChart>
+                                        <Pie data={gaugeData} cx="50%" cy="70%" startAngle={180} endAngle={0} innerRadius="60%" outerRadius="80%" paddingAngle={0} dataKey="value" stroke="none">
+                                            {gaugeData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.fill} />)}
+                                        </Pie>
+                                    </PieChart>
+                                </ResponsiveContainer>
+                                <div className="absolute bottom-10 flex flex-col items-center"><span className="text-4xl font-black text-white">{globalEfficiency.toFixed(0)}%</span></div>
+                            </div>
+                        </div>
+                        <div className="lg:col-span-2 bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg card">
+                            <h3 className="text-gray-200 font-bold mb-6 flex items-center gap-2 border-b border-gray-700 pb-2"><Activity className="w-5 h-5 text-blue-400" /> Tendencia</h3>
+                            <div className="h-[250px]">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <AreaChart data={timelineData}>
+                                        <defs><linearGradient id="colorTasks" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#3b82f6" stopOpacity={0.8}/><stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/></linearGradient></defs>
+                                        <XAxis dataKey="date" stroke="#9ca3af" />
+                                        <YAxis stroke="#9ca3af" />
+                                        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                                        <Tooltip contentStyle={{backgroundColor:'#1f2937', borderColor: '#374151', color:'#f3f4f6'}} />
+                                        <Area type="monotone" dataKey="tasks" stroke="#3b82f6" fillOpacity={1} fill="url(#colorTasks)" />
+                                    </AreaChart>
+                                </ResponsiveContainer>
+                            </div>
+                        </div>
+                    </div>
+                ) : <div className="text-center text-gray-500 py-10">No hay datos suficientes.</div>}
+
+                {/* Tabla de Mantenimiento */}
+                <div className="bg-gray-800 rounded-xl border border-gray-700 overflow-hidden shadow-lg card mt-6">
+                    <div className="p-4 bg-gray-900 border-b border-gray-700"><h3 className="text-white font-bold flex items-center gap-2"><Wrench className="w-5 h-5 text-orange-400"/> Informe de Mantenimiento y Averías</h3></div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                            <thead className="bg-gray-900/50 text-gray-400 uppercase text-xs"><tr><th className="p-4">Máquina</th><th className="p-4">Operario Responsable</th><th className="p-4">Motivo</th><th className="p-4">Duración</th><th className="p-4">Fecha</th></tr></thead>
+                            <tbody className="divide-y divide-gray-700">
+                                {maintenanceStats.length === 0 ? <tr><td colSpan={5} className="p-4 text-center text-gray-500">Sin registros</td></tr> : 
+                                maintenanceStats.map((m, idx) => (
+                                    <tr key={idx} className="hover:bg-gray-700/30">
+                                        <td className="p-4 text-white font-bold">{MACHINE_NAMES[m.machine]}</td>
+                                        <td className="p-4 text-gray-300">{m.completedBy}</td>
+                                        <td className="p-4 text-gray-300 italic">{m.maintenanceReason}</td>
+                                        <td className="p-4 font-mono text-orange-400">{formatDuration(m.timeSpentSeconds)}</td>
+                                        <td className="p-4 text-gray-400">{new Date(m.completedAt).toLocaleString()}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        );
+      };
+
+      const MainApp = () => {
+        const [activeTab, setActiveTab] = useState('Dashboard');
+        const [currentUser, setCurrentUser] = useState(null);
+        const [connectedUsers, setConnectedUsers] = useState([]);
+        const [showConnectedUsers, setShowConnectedUsers] = useState(false);
+        const [state, setState] = useState(INITIAL_STATE);
+        const [modalOpen, setModalOpen] = useState(false);
+        const [stopModalOpen, setStopModalOpen] = useState(false);
+        const [maintenanceModalOpen, setMaintenanceModalOpen] = useState(false);
+        const [cleaningModalOpen, setCleaningModalOpen] = useState(false);
+        const [notesModalOpen, setNotesModalOpen] = useState(false);
+        const [selectedMachine, setSelectedMachine] = useState(null);
+        const [machineToStop, setMachineToStop] = useState(null);
+        const [machineForMaintenance, setMachineForMaintenance] = useState(null);
+        const [selectedOrderForNotes, setSelectedOrderForNotes] = useState(null);
+        const [notification, setNotification] = useState(null);
+        const [isSaving, setIsSaving] = useState(false);
+        const backupInputRef = useRef(null);
+
+        useEffect(() => {
+          if (!db) {
+              const saved = localStorage.getItem('fabricationSystemState');
+              if (saved) {
+                  const parsed = JSON.parse(saved);
+                  // Ensure incidences array exists
+                  if (!parsed.incidences) parsed.incidences = [];
+                  setState(parsed);
+              }
+              return;
+          }
+          const stateRef = db.ref('appState');
+          stateRef.on('value', (snapshot) => {
+              const val = snapshot.val();
+              if (val) {
+                  if (!val.tasks) val.tasks = [];
+                  if (!val.queues) val.queues = { laser: [], water: [], bender: [], mecanizado: [] };
+                  Object.keys(val.queues).forEach(k => { if (!val.queues[k]) val.queues[k] = []; });
+                  if (!val.masterOrders) val.masterOrders = {};
+                  Object.keys(val.masterOrders).forEach(k => { if (!val.masterOrders[k].steps) val.masterOrders[k].steps = []; });
+                  if (!val.nestings) val.nestings = {};
+                  if (!val.completedTasksLog) val.completedTasksLog = []; 
+                  if (!val.machines.cleaning) val.machines.cleaning = { status: 'operativa', currentTaskId: null, timerSeconds: 0 };
+                  if (!val.manualSchedule) val.manualSchedule = {};
+                  // Ensure incidences array exists
+                  if (!val.incidences) val.incidences = [];
+                  setState(val);
+              }
+          });
+          const connectionsRef = db.ref('connections');
+          connectionsRef.on('value', (snapshot) => {
+              const val = snapshot.val();
+              setConnectedUsers(val ? Object.values(val) : []);
+          });
+          return () => { stateRef.off(); connectionsRef.off(); };
+        }, []);
+
+        useEffect(() => {
+            if (currentUser && db) {
+                const conRef = db.ref('connections').push();
+                conRef.onDisconnect().remove();
+                conRef.set({ username: currentUser.username, name: currentUser.name, role: currentUser.role });
+                return () => { conRef.remove(); };
+            }
+        }, [currentUser]);
+
+        const updateState = (newStateFn) => {
+            setState(prevState => {
+                const newState = typeof newStateFn === 'function' ? newStateFn(prevState) : newStateFn;
+                if (db) {
+                    setIsSaving(true);
+                    db.ref('appState').set(newState).then(() => setIsSaving(false));
+                } else localStorage.setItem('fabricationSystemState', JSON.stringify(newState));
+                return newState;
+            });
+        };
+
+        useEffect(() => {
+            const interval = setInterval(() => { setState(prev => ({...prev})); }, 1000);
+            return () => clearInterval(interval);
+        }, []);
+
+        const showNotification = (msg, type = 'info') => { setNotification({ msg, type }); setTimeout(() => setNotification(null), 3000); };
+        const handleLogin = (user) => setCurrentUser(user);
+        const handleLogout = () => { setCurrentUser(null); setActiveTab('Dashboard'); };
+
+        const handleResetDatabase = () => {
+             if(confirm("⚠️ BORRAR TODO: ¿Estás seguro?")) {
+                 updateState(prev => ({ ...INITIAL_STATE, users: prev.users, authUsers: prev.authUsers }));
+                 showNotification("Base de datos reiniciada", "warning");
+             }
+        };
+
+        const handleCreateNesting = (taskIds, name) => {
+            const nestingId = `NEST-${Date.now()}`;
+            updateState(prev => {
+                const ns = { ...prev, nestings: { ...prev.nestings, [nestingId]: { id: nestingId, name, taskIds, machine: 'laser', createdAt: new Date().toISOString() } } };
+                const queue = ns.queues['laser'].filter(id => !taskIds.includes(id));
+                queue.unshift(nestingId);
+                ns.queues['laser'] = queue;
+                return ns;
+            });
+            showNotification('Nesting creado', 'success');
+        };
+
+        const handleUngroupNesting = (nestingId) => {
+            updateState(prev => {
+                const ns = { ...prev };
+                const nesting = ns.nestings[nestingId];
+                if (!nesting) return ns;
+                const queueIndex = ns.queues['laser'].indexOf(nestingId);
+                const queue = ns.queues['laser'].filter(id => id !== nestingId);
+                if (queueIndex > -1) queue.splice(queueIndex, 0, ...nesting.taskIds);
+                else queue.push(...nesting.taskIds);
+                ns.queues['laser'] = queue;
+                delete ns.nestings[nestingId];
+                return ns;
+            });
+            showNotification('Nesting desagrupado', 'info');
+        };
+
+        const handleCancelOrder = (orderId) => {
+            if (!confirm(`¿CANCELAR pedido ${orderId}?`)) return;
+            updateState(prev => {
+                const ns = { ...prev };
+                delete ns.masterOrders[orderId];
+                const tasksToRemove = ns.tasks.filter(t => t.masterOrderId === orderId).map(t => t.id);
+                ns.tasks = ns.tasks.filter(t => t.masterOrderId !== orderId);
+                Object.keys(ns.queues).forEach(mq => ns.queues[mq] = ns.queues[mq].filter(tid => !tasksToRemove.includes(tid)));
+                Object.keys(ns.machines).forEach(mq => {
+                    const m = ns.machines[mq];
+                    if (m.currentTaskId && tasksToRemove.includes(m.currentTaskId)) ns.machines[mq] = { status: 'operativa', currentTaskId: null, timerSeconds: 0 };
+                });
+                if (ns.nestings) Object.keys(ns.nestings).forEach(nid => ns.nestings[nid].taskIds = ns.nestings[nid].taskIds.filter(tid => !tasksToRemove.includes(tid)));
+                return ns;
+            });
+            showNotification('Pedido cancelado', 'error');
+        };
+
+        const handleUpdateOrderNotes = (orderId, newNotes) => {
+          updateState(prev => {
+            const ns = { ...prev };
+            if (ns.masterOrders[orderId]) {
+                ns.masterOrders[orderId].notes = newNotes;
+            }
+            return ns;
+          });
+          showNotification('Notas actualizadas', 'success');
+          setNotesModalOpen(false);
+        };
+
+        const handleEditNotes = (order) => {
+            setSelectedOrderForNotes(order);
+            setNotesModalOpen(true);
+        };
+
+        const handleMachineAction = (machineId) => {
+            const m = state.machines[machineId];
+            if (m.status === 'ocupada') {
+              setMachineToStop(machineId);
+              setStopModalOpen(true);
+            } else { 
+              setSelectedMachine(machineId); 
+              setModalOpen(true); 
+            }
+        };
+
+        const handleToggleMaintenance = (machineId) => {
+            const m = state.machines[machineId];
+            if (m.status === 'mantenimiento') {
+                updateState(prev => {
+                    const ns = { ...prev };
+                    const machine = ns.machines[machineId];
+                    const endTime = new Date().toISOString();
+                    const startTime = machine.lastMaintenanceStart;
+                    const duration = Math.floor((new Date(endTime).getTime() - new Date(startTime).getTime()) / 1000);
+                    ns.completedTasksLog.unshift({ id: `MAINT-${Date.now()}`, masterOrderId: 'MANTENIMIENTO', machine: machineId, status: 'completed', operator: machine.operator, completedBy: machine.operator, maintenanceReason: machine.maintenanceReason || 'Mantenimiento General', startTime: startTime, endTime: endTime, completedAt: endTime, timeSpentSeconds: duration });
+                    ns.machines[machineId] = { status: 'operativa', currentTaskId: null, timerSeconds: 0, operator: null, maintenanceReason: '' };
+                    return ns;
+                });
+                showNotification('Mantenimiento finalizado', 'success');
+            } else if (m.status === 'operativa') {
+                setMachineForMaintenance(machineId);
+                setMaintenanceModalOpen(true);
+            }
+        };
+
+        const confirmStartMaintenance = (operator, reason) => {
+            if (!machineForMaintenance) return;
+            updateState(prev => {
+                const ns = { ...prev };
+                ns.machines[machineForMaintenance] = { status: 'mantenimiento', currentTaskId: null, timerSeconds: 0, lastMaintenanceStart: new Date().toISOString(), operator: operator, maintenanceReason: reason };
+                return ns;
+            });
+            showNotification('Mantenimiento iniciado', 'warning');
+            setMaintenanceModalOpen(false);
+            setMachineForMaintenance(null);
+        };
+
+        const handleToggleCleaning = () => {
+            const m = state.machines.cleaning;
+            if (m.status === 'ocupada') {
+                // Stop Cleaning
+                updateState(prev => {
+                    const ns = { ...prev };
+                    const machine = ns.machines.cleaning;
+                    const endTime = new Date().toISOString();
+                    const startTime = machine.lastMaintenanceStart;
+                    const duration = Math.floor((new Date(endTime).getTime() - new Date(startTime).getTime()) / 1000);
+                    ns.completedTasksLog.unshift({ id: `CLEAN-${Date.now()}`, masterOrderId: 'LIMPIEZA', machine: 'cleaning', status: 'completed', operator: machine.operator, completedBy: machine.operator, maintenanceReason: machine.maintenanceReason, startTime: startTime, endTime: endTime, completedAt: endTime, timeSpentSeconds: duration });
+                    ns.machines.cleaning = { status: 'operativa', currentTaskId: null, timerSeconds: 0, operator: null, maintenanceReason: '' };
+                    return ns;
+                });
+                showNotification('Limpieza registrada', 'success');
+            } else {
+                // Start Cleaning
+                setCleaningModalOpen(true);
+            }
+        };
+
+        const confirmStartCleaning = (operator, task) => {
+            updateState(prev => {
+                const ns = { ...prev };
+                ns.machines.cleaning = { status: 'ocupada', currentTaskId: 'CLEANING', timerSeconds: 0, lastMaintenanceStart: new Date().toISOString(), operator: operator, maintenanceReason: task };
+                return ns;
+            });
+            setCleaningModalOpen(false);
+            showNotification('Limpieza iniciada', 'info');
+        };
+
+        const handleStartJob = (ids, op) => {
+            if (!selectedMachine) return;
+            updateState(prev => {
+              const ns = { ...prev };
+              ids.forEach(id => { const t = ns.tasks.find(tk => tk.id === id); if(t) { t.status = 'in_progress'; t.operator = op; t.startTime = new Date().toISOString(); } });
+              ns.queues[selectedMachine] = ns.queues[selectedMachine].filter(id => !ids.includes(id));
+              ns.machines[selectedMachine] = { status: 'ocupada', timerSeconds: 0, currentTaskId: ids.length > 1 ? `NESTING-${selectedMachine.toUpperCase()}-${Date.now()}` : ids[0] };
+              return ns;
+            });
+            showNotification('Trabajo iniciado', 'success');
+        };
+
+        const handleStopJob = (action) => {
+              if (!machineToStop) return;
+              updateState(prev => {
+                  const ns = { ...prev };
+                  const m = ns.machines[machineToStop];
+                  const isNesting = m.currentTaskId && m.currentTaskId.startsWith('NESTING-');
+                  let tasksToProcess = [];
+                  if (isNesting) {
+                      tasksToProcess = ns.tasks.filter(t => t.machine === machineToStop && t.status === 'in_progress');
+                  } else if (m.currentTaskId) {
+                      const t = ns.tasks.find(tk => tk.id === m.currentTaskId);
+                      if (t) tasksToProcess.push(t);
+                  }
+                  if (action === 'finish') {
+                      tasksToProcess.forEach(t => {
+                          t.status = 'completed'; t.endTime = new Date().toISOString(); t.timeSpentSeconds = Math.floor((new Date(t.endTime).getTime() - new Date(t.startTime || 0).getTime())/1000); t.completedBy = t.operator; t.completedAt = t.endTime; ns.completedTasksLog.unshift(t);
+                      });
+                      showNotification('Trabajo completado', 'success');
+                  } else {
+                      tasksToProcess.forEach(t => {
+                          t.status = 'pending'; t.operator = null; t.startTime = null; ns.queues[machineToStop].unshift(t.id);
+                      });
+                      showNotification('Trabajo pausado', 'info');
+                  }
+                  m.status = 'operativa'; m.currentTaskId = null; m.timerSeconds = 0;
+                  return ns;
+              });
+              setStopModalOpen(false);
+              setMachineToStop(null);
+        };
+        
+        const handleAddOrder = (d) => {
+            updateState(prev => {
+               const ns = { ...prev };
+               const exist = ns.masterOrders[d.ot];
+               if(exist) {
+                   exist.client = d.client; exist.product = d.product; exist.deliveryDate = d.deliveryDate;
+                   if (d.notes) exist.notes = d.notes;
+                   const newSteps = d.steps.filter(s => !exist.steps.includes(s));
+                   exist.steps = [...exist.steps, ...newSteps];
+                   newSteps.forEach(s => { const tid = `${d.ot}-${s.toUpperCase()}`; ns.tasks.push({ id: tid, masterOrderId: d.ot, machine: s, status: 'pending', estimatedTime: d.estimatedTimes ? d.estimatedTimes[s] : 0 }); ns.queues[s].push(tid); });
+                   showNotification('Pedido actualizado', 'info');
+               } else {
+                   ns.masterOrders[d.ot] = { id: d.ot, client: d.client, product: d.product, steps: d.steps, deliveryDate: d.deliveryDate, notes: d.notes || '' };
+                   d.steps.forEach(s => { const tid = `${d.ot}-${s.toUpperCase()}`; ns.tasks.push({ id: tid, masterOrderId: d.ot, machine: s, status: 'pending', estimatedTime: d.estimatedTimes ? d.estimatedTimes[s] : 0 }); ns.queues[s].push(tid); });
+                   showNotification('Pedido añadido', 'success');
+               }
+               return ns;
+            });
+        };
+
+        const handleBatchAddOrders = (orders) => {
+              let added = 0; let updated = 0;
+              updateState(prev => {
+                  const ns = { ...prev };
+                  orders.forEach(o => {
+                      const ex = ns.masterOrders[o.ot];
+                      if (ex) {
+                          ex.client = o.client; ex.product = o.product; ex.deliveryDate = o.deliveryDate;
+                          if (o.notes) ex.notes = o.notes;
+                          const nsps = o.steps.filter(s => !ex.steps.includes(s));
+                          if(nsps.length > 0) {
+                              ex.steps = [...ex.steps, ...nsps];
+                              nsps.forEach(s => { const tid = `${o.ot}-${s.toUpperCase()}`; ns.tasks.push({ id: tid, masterOrderId: o.ot, machine: s, status: 'pending', estimatedTime: o.estimatedTimes ? o.estimatedTimes[s] : 0 }); ns.queues[s].push(tid); });
+                              updated++;
+                          } else {
+                              o.steps.forEach(s => {
+                                  const tid = `${o.ot}-${s.toUpperCase()}`;
+                                  const t = ns.tasks.find(tk => tk.id === tid);
+                                  if (t && o.estimatedTimes && o.estimatedTimes[s]) t.estimatedTime = o.estimatedTimes[s]; 
+                              });
+                          }
+                      } else {
+                          ns.masterOrders[o.ot] = { id: o.ot, client: o.client, product: o.product, steps: o.steps, deliveryDate: o.deliveryDate, notes: o.notes || '' };
+                          o.steps.forEach(s => { const tid = `${o.ot}-${s.toUpperCase()}`; ns.tasks.push({ id: tid, masterOrderId: o.ot, machine: s, status: 'pending', estimatedTime: o.estimatedTimes ? o.estimatedTimes[s] : 0 }); ns.queues[s].push(tid); });
+                          added++;
+                      }
+                  });
+                  showNotification(`Importación: ${added} nuevos, ${updated} actualizados`, 'success');
+                  return ns;
+              });
+        };
+
+        const handleSortQueues = () => {
+               updateState(prev => {
+                   const ns = { ...prev };
+                   Object.keys(ns.queues).forEach(mq => {
+                       ns.queues[mq].sort((a,b) => {
+                           const ta = ns.tasks.find(t=>t.id===a); const tb = ns.tasks.find(t=>t.id===b);
+                           if(!ta || !tb) return 0;
+                           const da = new Date(ns.masterOrders[ta.masterOrderId].deliveryDate).getTime();
+                           const db = new Date(ns.masterOrders[tb.masterOrderId].deliveryDate).getTime();
+                           if(isNaN(da)) return 1; if(isNaN(db)) return -1;
+                           return da - db;
+                       });
+                   });
+                   return ns;
+               });
+               showNotification('Colas ordenadas por prioridad', 'success');
+        };
+
+        const handleMoveTaskToDay = (taskId, dateStr) => {
+            updateState(prev => {
+                const ns = { ...prev };
+                ns.manualSchedule = { ...ns.manualSchedule, [taskId]: dateStr };
+                return ns;
+            });
+            showNotification('Tarea movida manualmente', 'info');
+        };
+
+        const handleResetPlan = () => {
+            updateState(prev => ({ ...prev, manualSchedule: {} }));
+            showNotification('Planificación reseteada a automático', 'success');
+        };
+
+        const isAdmin = currentUser && currentUser.role === 'admin';
+        const isOperator = currentUser && currentUser.role === 'operator';
+        const isPlanner = currentUser && currentUser.role === 'planner';
+        const visibleTabs = TABS.filter(t => { 
+            if (isAdmin) return true; 
+            if (isOperator) return t === 'Dashboard'; 
+            if (isPlanner) return t === 'Dashboard' || t === 'Planning' || t === 'Daily Plan' || t === 'Gantt' || t === 'KPIs'; 
+            return false; 
+        });
+
+        if (!currentUser) return <Login onLogin={handleLogin} authUsers={state.authUsers} />;
+
+        return (
+            <div className="min-h-screen bg-gray-900 text-gray-100 flex flex-col font-sans selection:bg-blue-500 selection:text-white">
+                <header className="bg-gray-800 border-b border-gray-700 p-6 shadow-md no-print">
+                    <div className="flex justify-between items-center max-w-7xl mx-auto">
+                        <div className="flex items-center gap-4"><h1 className="text-3xl font-black tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500">SISTEMA GESTIÓN</h1></div>
+                        <div className="flex gap-4 items-center">
+                            <div className="relative group">
+                                <div className="text-sm font-bold flex items-center gap-2 text-green-400 cursor-pointer bg-gray-700/50 px-3 py-1.5 rounded" onClick={() => setShowConnectedUsers(!showConnectedUsers)}><Users className="w-4 h-4" />{connectedUsers.length} Online</div>
+                                <div className="absolute right-0 top-full mt-2 w-48 bg-gray-800 border border-gray-700 rounded-lg shadow-xl p-2 z-50 hidden group-hover:block"><ul className="space-y-1">{connectedUsers.map((u, i) => <li key={i} className="text-xs flex items-center gap-2 text-gray-300"><div className="w-2 h-2 rounded-full bg-green-500"></div>{u.name}</li>)}</ul></div>
+                            </div>
+                            <div className={`text-sm font-bold flex items-center gap-2 ${isSaving ? 'text-blue-400 animate-pulse' : 'text-gray-500'}`}>{isSaving ? <Cloud className="w-4 h-4" /> : <CloudOff className="w-4 h-4" />}</div>
+                            {isAdmin && <button onClick={handleResetDatabase} className="bg-red-900/50 hover:bg-red-800 text-red-200 border border-red-800 px-3 py-1.5 rounded text-sm font-bold flex items-center gap-2 transition-colors mr-4"><Trash2 className="w-4 h-4" /> Reiniciar Fábrica</button>}
+                            <div className="flex items-center gap-3"><span className="text-sm text-gray-300 font-bold">{currentUser.name}</span><button onClick={handleLogout} className="text-red-400 hover:text-red-300"><LogOut className="w-5 h-5" /></button></div>
+                        </div>
+                    </div>
+                </header>
+                <nav className="bg-gray-800 shadow-lg sticky top-0 z-30 no-print backdrop-blur-md bg-opacity-90"><div className="max-w-7xl mx-auto px-4 overflow-x-auto flex space-x-1">{visibleTabs.map(t => <button key={t} onClick={() => setActiveTab(t)} className={`py-4 px-6 font-bold text-sm uppercase border-b-2 transition-all flex items-center gap-2 ${activeTab === t ? 'border-green-500 text-white bg-gray-700/50' : 'border-transparent text-gray-400 hover:text-white hover:bg-gray-700/30'}`}>{getTabIcon(t)}{t}</button>)}</div></nav>
+                <main className="flex-grow p-4 md:p-8 max-w-[1600px] mx-auto w-full">
+                    {activeTab === 'Dashboard' && <Dashboard state={state} onMachineAction={handleMachineAction} onClearCompleted={()=>{if(confirm('¿Limpiar?')) updateState(p=>{const n={...p};const c=Object.keys(n.masterOrders).filter(k=>n.tasks.filter(t=>t.masterOrderId===k).every(t=>t.status==='completed'));c.forEach(k=>{delete n.masterOrders[k];n.tasks=n.tasks.filter(t=>t.masterOrderId!==k)});return n;})}} onForceCompleteOrder={(oid)=>{if(confirm('¿Forzar?')) updateState(p=>{const n={...p};n.tasks.filter(t=>t.masterOrderId===oid).forEach(t=>{if(t.status!=='completed'){t.status='completed';t.completedBy='SISTEMA';t.completedAt=new Date().toISOString();n.completedTasksLog.push(t);n.queues[t.machine]=n.queues[t.machine].filter(i=>i!==t.id);const m=n.machines[t.machine];if(m.currentTaskId===t.id)n.machines[t.machine]={status:'operativa',currentTaskId:null,timerSeconds:0}}});return n;})}} currentUser={currentUser} onToggleMaintenance={handleToggleMaintenance} onToggleCleaning={handleToggleCleaning} onEditNotes={handleEditNotes} />}
+                    {activeTab === 'Planning' && (isAdmin || isPlanner) && <Planning state={state} onAddOrder={handleAddOrder} onReorderQueue={(m, q) => updateState(p => ({...p, queues: {...p.queues, [m]: q}}))} 
+                    onAddIncidence={(tid, r) => updateState(p => { 
+                        const n = {...p}; 
+                        const t = n.tasks.find(k=>k.id===tid); 
+                        if(t){
+                            t.status='incidence'; 
+                            n.queues[t.machine]=n.queues[t.machine].filter(i=>i!==tid); 
+                            n.incidences = [...(n.incidences || []), {taskId:tid, reason:r}];
+                        } 
+                        return n; 
+                    })} 
+                    onResolveIncidence={(tid) => updateState(p => { const n = {...p}; const t = n.tasks.find(k=>k.id===tid); if(t){t.status='pending'; n.queues[t.machine].unshift(tid); n.incidences=n.incidences.filter(i=>i.taskId!==tid);} return n; })} onBatchAddOrders={handleBatchAddOrders} onSortQueues={handleSortQueues} onCancelOrder={handleCancelOrder} onCreateNesting={handleCreateNesting} onUngroupNesting={handleUngroupNesting} onEditNotes={handleEditNotes} />}
+                    {activeTab === 'Daily Plan' && (isAdmin || isPlanner) && <DailyPlan state={state} onMoveTask={handleMoveTaskToDay} onResetPlan={handleResetPlan} onEditNotes={handleEditNotes} />}
+                    {activeTab === 'Gantt' && (isAdmin || isPlanner) && <Gantt state={state} />}
+                    {activeTab === 'KPIs' && (isAdmin || isPlanner) && <KPIDashboard completedTasksLog={state.completedTasksLog} users={state.users} />}
+                    {activeTab === 'History' && isAdmin && <History state={state} onDeleteTask={(id) => updateState(p => { const n = {...p}; const idx=n.completedTasksLog.findIndex(t=>t.id===id); if(idx>-1){n.completedTasksLog.splice(idx,1);const t=n.tasks.find(k=>k.id===id);if(t){t.status='pending';n.queues[t.machine].unshift(id);}} return n; })} onClearHistory={()=>{if(confirm('¿Borrar historial?')) updateState(p=>({...p,completedTasksLog:[]}))}} />}
+                    {activeTab === 'Operators' && isAdmin && <Operators state={state} onAddOperator={(n) => updateState(p => ({...p, users: [...p.users, n]}))} onDeleteOperator={(i) => updateState(p => ({...p, users: p.users.filter((_, idx) => idx !== i)}))} onAddUser={(user) => updateState(p => ({...p, authUsers: [...(p.authUsers || []), user]}))} onDeleteUser={(i) => updateState(p => ({...p, authUsers: p.authUsers.filter((_, idx) => idx !== i)}))} />}
+                    {activeTab === 'Reports' && isAdmin && <Reports users={state.users} completedTasksLog={state.completedTasksLog} />}
+                </main>
+                <JobModal machineId={selectedMachine || 'laser'} isOpen={modalOpen} onClose={() => setModalOpen(false)} queueTasks={selectedMachine ? (state.queues[selectedMachine] || []) : []} masterOrders={state.masterOrders} users={state.users} onStart={handleStartJob} tasks={state.tasks} nestings={state.nestings} manualSchedule={state.manualSchedule || {}} />
+                <StopJobModal isOpen={stopModalOpen} onClose={() => setStopModalOpen(false)} onConfirm={handleStopJob} machineName={machineToStop ? MACHINE_NAMES[machineToStop] : ''} />
+                <MaintenanceModal isOpen={maintenanceModalOpen} onClose={() => setMaintenanceModalOpen(false)} onStart={confirmStartMaintenance} users={state.users} machineName={machineForMaintenance ? MACHINE_NAMES[machineForMaintenance] : ''} />
+                <CleaningModal isOpen={cleaningModalOpen} onClose={() => setCleaningModalOpen(false)} onStart={confirmStartCleaning} users={state.users} />
+                <EditNotesModal 
+                  isOpen={notesModalOpen}
+                  onClose={() => setNotesModalOpen(false)}
+                  order={selectedOrderForNotes}
+                  onSave={handleUpdateOrderNotes}
+                />
+                {notification && <div className={`fixed bottom-5 right-5 px-6 py-4 rounded-lg shadow-2xl z-50 animate-bounce-in ${notification.type==='success'?'bg-green-600':notification.type==='warning'?'bg-yellow-600':notification.type==='error'?'bg-red-600':'bg-blue-600'} text-white font-bold`}>{notification.msg}</div>}
+            </div>
+        );
+      };
+
+      const root = createRoot(document.getElementById('root'));
+      root.render(<MainApp />);
+    </script>
+</body>
+</html>
